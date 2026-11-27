@@ -14,6 +14,7 @@ module LaForge
     validates :name, presence: true, uniqueness: { case_sensitive: false }
     validates :precedence, presence: true, numericality: { only_integer: true, allow_nil: true }
     validate :precedence_is_unique
+    validate :precedence_is_free_in_rulesets, if: :new_record? # not `on: :create`, which a custom validation context skips
 
     scope :active, -> { where(active: true) }
     scope :inactive, -> { where(active: false) }
@@ -91,6 +92,15 @@ module LaForge
       taken = PrecedenceRule.global.where(precedence: precedence)
       taken = taken.where.not(source_id: id) if persisted?
       errors.add(:precedence, :taken) if taken.exists?
+    end
+
+    # Adds an error when another source holds the precedence in a ruleset in use, since a new source takes it in every
+    # ruleset (see `LaForge.place_in_rulesets`)
+    def precedence_is_free_in_rulesets
+      return if precedence.nil?
+
+      taken = LaForge.precedence_taken_in_rulesets(precedence)
+      errors.add(:precedence, taken) if taken
     end
   end
 
