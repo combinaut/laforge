@@ -88,12 +88,12 @@ module LaForge
       held = PrecedenceRule.global.in_ruleset(rulesets).where(precedence: precedence).includes(:source).order(:ruleset).to_a
       return if held.empty?
 
-      holders = held.map { |rule| "#{rule.source.name.inspect} in ruleset #{rule.ruleset.inspect}" }.to_sentence
+      holders = held.map { |rule| "#{rule.source.key.inspect} in ruleset #{rule.ruleset.inspect}" }.to_sentence
       lowest, highest = PrecedenceRule.global.unscope(where: :ruleset).pick(Arel.sql('MIN(precedence)'), Arel.sql('MAX(precedence)'))
       example = held.first
       "#{precedence} is held by #{holders}, and a new source takes the precedence it is given in every ruleset. " \
         "Pass a precedence that is free everywhere, such as #{lowest - 1} or #{highest + 1}, or first move #{held.one? ? 'that source' : 'those sources'}, " \
-        "as with LaForge.update_source_precedence(#{example.source.name.inspect}, ..., ruleset: #{example.ruleset.inspect}), or reorder with LaForge.update_precedence_order(..., ruleset:)"
+        "as with LaForge.update_source_precedence(#{example.source.key.inspect}, ..., ruleset: #{example.ruleset.inspect}), or reorder with LaForge.update_precedence_order(..., ruleset:)"
     end
 
     # @api private
