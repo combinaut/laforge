@@ -1,4 +1,4 @@
-# LaForge [![Gem Version](https://badge.fury.io/rb/laforge.svg)](https://badge.fury.io/rb/laforge)
+# LaForge
 
 By [Combinaut](http://www.combinaut.com).
 
@@ -16,9 +16,13 @@ Key features:
 ## Setup
 1. Add **Laforge** to your Gemfile:
 
-  ```ruby
-  gem 'laforge', github: 'combinaut/laforge'
-  ```
+   ```ruby
+   source "https://rubygems.pkg.github.com/combinaut" do
+     gem "combinaut_laforge"
+   end
+   ```
+
+   Installing the gem from GitHub Packages requires a classic GitHub personal access token with `read:packages`, even when the package is public. See the [GitHub RubyGems registry docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-rubygems-registry).
 
 2. Create the tables:
 
@@ -39,6 +43,8 @@ Key features:
   ```
 
 ## Upgrading
+
+If your Gemfile uses the old `laforge` gem name, change it to `combinaut_laforge`.
 
 ### Upgrading from 0.0.1.alpha to 1.0
 

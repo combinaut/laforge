@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    laforge (1.0.0)
+    combinaut_laforge (1.0.1)
       rails (>= 7.2)
 
 GEM
@@ -235,13 +235,14 @@ GEM
     zeitwerk (2.7.5)
 
 PLATFORMS
+  arm64-darwin-23
   arm64-darwin-24
   arm64-darwin-25
   x86_64-linux
 
 DEPENDENCIES
+  combinaut_laforge!
   combustion (~> 1.3)
-  laforge!
   mysql2 (~> 0.5.5)
   pry
   pry-byebug
