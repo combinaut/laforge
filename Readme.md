@@ -1142,14 +1142,14 @@ Release Please opens or updates a release PR when a releasable change lands on `
 
 Installing the gem from GitHub Packages requires a classic GitHub personal access token with `read:packages`, even when the package is public. See the [GitHub RubyGems registry docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-rubygems-registry).
 
-Squash-merge PRs and use a Conventional Commit title as the squash commit title.
+Squash-merge PRs and use a Conventional Commit title as the squash commit title. To mark a breaking change with a footer, edit the squash commit message when merging. A footer only in the PR description has no effect.
 
-| PR title or commit footer | Release |
+| PR title or squash commit footer | Release |
 |---|---|
-| Any type with `!`, such as `refactor!:`, or a `BREAKING CHANGE:` footer | Major (1.1.0 → 2.0.0) |
+| Any type with `!` in the PR title, such as `feat!:`, or a `BREAKING CHANGE:` footer in the squash commit message | Major (1.1.0 → 2.0.0) |
 | `fix:`, `perf:`, `revert:` | Patch (1.1.0 → 1.1.1) |
-| `feat:` | Minor (1.1.0 → 1.2.0) |
+| `feat:`, `feature:` | Minor (1.1.0 → 1.2.0) |
 | `chore:`, `docs:`, `ci:`, `test:`, `refactor:`, `style:`, `build:` | No release on their own |
 | Other non-breaking types | No release |
 
-If publishing fails, run the CI/CD workflow manually from **Actions → Run workflow** and enter the release tag.
+If publishing fails and the version is missing from GitHub Packages, run the CI/CD workflow from `master` using **Actions → Run workflow** and enter the exact existing release tag.
