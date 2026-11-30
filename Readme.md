@@ -18,11 +18,11 @@ Key features:
 
    ```ruby
    source "https://rubygems.pkg.github.com/combinaut" do
-     gem "combinaut_laforge"
+     gem "combinaut_laforge", "~> 1.0.1"
    end
    ```
 
-   Installing the gem from GitHub Packages requires a classic GitHub personal access token with `read:packages`, even when the package is public. See the [GitHub RubyGems registry docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-rubygems-registry).
+   Local installs from GitHub Packages require a classic GitHub personal access token with `read:packages`, even when the package is public. In GitHub Actions, the repository's `GITHUB_TOKEN` works when the repository has read access to the package. See the [GitHub RubyGems registry docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-rubygems-registry).
 
 2. Create the tables:
 
@@ -44,7 +44,7 @@ Key features:
 
 ## Upgrading
 
-If your Gemfile uses the old `laforge` gem name, change it to `combinaut_laforge`.
+If your Gemfile uses the old `laforge` gem name, change it to `combinaut_laforge` and keep a 1.0 constraint (`"~> 1.0.1"`) to stay on the 1.0 line, since an unpinned declaration resolves to 1.1.0.
 
 ### Upgrading from 0.0.1.alpha to 1.0
 
