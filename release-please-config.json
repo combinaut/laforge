@@ -6,7 +6,6 @@
       "release-type": "ruby",
       "component": "combinaut_laforge",
       "include-component-in-tag": false,
-      "bump-minor-pre-major": true,
       "version-file": "lib/laforge/version.rb",
       "changelog-path": "CHANGELOG.md"
     }

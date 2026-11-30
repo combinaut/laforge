@@ -36,7 +36,6 @@ jobs:
 
     env:
       RAILS_ENV: test
-      DATABASE_URL: mysql2://root@127.0.0.1:3306/laforge_test
 
     steps:
       - uses: actions/checkout@v7
@@ -98,7 +97,6 @@ jobs:
 
     env:
       RAILS_ENV: test
-      DATABASE_URL: mysql2://root@127.0.0.1:3306/laforge_test
 
     steps:
       - uses: actions/checkout@v7

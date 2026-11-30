@@ -64,6 +64,8 @@ Declare each association, attribute group and `match_by` attribute in one call o
 
 ### Upgrading from 0.0.1.alpha to 1.0
 
+In your Gemfile, change the gem name to `combinaut_laforge` and add `require: 'laforge'`.
+
 1.0 requires Rails 8.1.4.1 or later. It depends on Active Model, Active Record, Active Support and Railties only, so an application that relied on LaForge to install or load the rest of Rails must depend on `rails` itself.
 
 1. Move precedence into the precedence rules table. The migration moves each source's `priority` and each entry's `priority` into precedence rules and drops both columns. Before changing anything, it checks that every source has its own priority, that entries for the same record, attribute and source agree, and that every entry with a priority belongs to an existing source. It is reversible (see [Precedence](#precedence)).
@@ -1144,7 +1146,7 @@ Squash-merge PRs and use a Conventional Commit title as the squash commit title.
 |---|---|
 | `fix:` | Patch (1.1.0 → 1.1.1) |
 | `feat:` | Minor (1.1.0 → 1.2.0) |
-| `feat!:` / `fix!:` or a `BREAKING CHANGE:` footer | Major (1.1.0 → 2.0.0), or minor below 1.0 |
+| `feat!:` / `fix!:` or a `BREAKING CHANGE:` footer | Major (1.1.0 → 2.0.0) |
 | `chore:`, `docs:`, `ci:`, `test:`, `refactor:` | No release on its own |
 | Non-Conventional title | Ignored for releases and the changelog |
 
