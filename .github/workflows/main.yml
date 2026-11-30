@@ -65,14 +65,8 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      - name: Check master head
-        id: master-head
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: master_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha) && printf 'sha=%s\n' "$master_sha" >> "$GITHUB_OUTPUT"
       - uses: googleapis/release-please-action@v5
         id: release
-        if: steps.master-head.outputs.sha == github.sha
 
   publish:
     name: Publish Gem
