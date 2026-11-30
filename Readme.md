@@ -62,9 +62,9 @@ Declare each association, attribute group and `match_by` attribute in one call o
 
 ## Upgrading
 
-### Upgrading from 0.0.1.alpha to 1.0
+If your Gemfile uses the old `laforge` gem name, change it to `combinaut_laforge` and add `require: 'laforge'`.
 
-In your Gemfile, change the gem name to `combinaut_laforge` and add `require: 'laforge'`.
+### Upgrading from 0.0.1.alpha to 1.0
 
 1.0 requires Rails 8.1.4.1 or later. It depends on Active Model, Active Record, Active Support and Railties only, so an application that relied on LaForge to install or load the rest of Rails must depend on `rails` itself.
 
