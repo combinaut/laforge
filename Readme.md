@@ -1140,14 +1140,16 @@ A member's own `data_source_names` and `data_source?` count only the sources wit
 
 Release Please opens or updates a release PR when a releasable change lands on `master`. Merging the release PR tags the version and publishes `combinaut_laforge` to [GitHub Packages](https://rubygems.pkg.github.com/combinaut).
 
+Installing the gem from GitHub Packages requires a classic GitHub personal access token with `read:packages`, even when the package is public. See the [GitHub RubyGems registry docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-rubygems-registry).
+
 Squash-merge PRs and use a Conventional Commit title as the squash commit title.
 
-| PR title starts with | Release |
+| PR title or commit footer | Release |
 |---|---|
-| `fix:` | Patch (1.1.0 → 1.1.1) |
+| Any type with `!`, such as `refactor!:`, or a `BREAKING CHANGE:` footer | Major (1.1.0 → 2.0.0) |
+| `fix:`, `perf:`, `revert:` | Patch (1.1.0 → 1.1.1) |
 | `feat:` | Minor (1.1.0 → 1.2.0) |
-| `feat!:` / `fix!:` or a `BREAKING CHANGE:` footer | Major (1.1.0 → 2.0.0) |
-| `chore:`, `docs:`, `ci:`, `test:`, `refactor:` | No release on its own |
-| Non-Conventional title | Ignored for releases and the changelog |
+| `chore:`, `docs:`, `ci:`, `test:`, `refactor:`, `style:`, `build:` | No release on their own |
+| Other non-breaking types | No release |
 
 If publishing fails, run the CI/CD workflow manually from **Actions → Run workflow** and enter the release tag.
