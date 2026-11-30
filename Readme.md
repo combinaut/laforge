@@ -1,4 +1,4 @@
-# LaForge [![Gem Version](https://badge.fury.io/rb/laforge.svg)](https://badge.fury.io/rb/laforge)
+# LaForge
 
 By [Combinaut](http://www.combinaut.com).
 
@@ -16,9 +16,13 @@ Key features:
 ## Setup
 1. Add **Laforge** to your Gemfile:
 
-  ```ruby
-  gem 'laforge', github: 'combinaut/laforge'
-  ```
+   ```ruby
+   source "https://rubygems.pkg.github.com/combinaut" do
+     gem "combinaut_laforge"
+   end
+   ```
+
+   Installing the gem from GitHub Packages requires a classic GitHub personal access token with `read:packages`, even when the package is public. See the [GitHub RubyGems registry docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-rubygems-registry).
 
 2. Create the tables:
 
@@ -61,6 +65,8 @@ A concern can declare the models that include it laforged, and a model can then 
 Declare each association, attribute group and `match_by` attribute in one call only. `laforged` raises for a name an earlier call declared, and for a `ruleset_selector:` other than the one an earlier call declared, rather than letting the last call replace the others.
 
 ## Upgrading
+
+If your Gemfile uses the old `laforge` gem name, change it to `combinaut_laforge`.
 
 ### Upgrading from 0.0.1.alpha to 1.0
 
@@ -1133,3 +1139,19 @@ A member's own `data_source_names` and `data_source?` count only the sources wit
   ```
 
 `spec/lib/association_importer_scenarios_spec.rb` walks through these cases over several import runs, and `spec/lib/association_capabilities_spec.rb` covers each capability.
+
+## Releasing
+
+Release Please opens or updates a release PR when a releasable change lands on `master`. Merging the release PR tags the version and publishes `combinaut_laforge` to [GitHub Packages](https://rubygems.pkg.github.com/combinaut).
+
+Squash-merge PRs and use a Conventional Commit title as the squash commit title. To mark a breaking change with a footer, edit the squash commit message when merging. A footer only in the PR description has no effect.
+
+| PR title or squash commit footer | Release |
+|---|---|
+| A type with `!` (e.g. `feat!:`) or a `BREAKING CHANGE:` footer in the squash commit message. Check the commit title and message in the merge dialog: for a one-commit PR GitHub may use the commit title, not the PR title | major |
+| `fix:`, `perf:`, `revert:` | Patch (1.1.0 → 1.1.1) |
+| `feat:`, `feature:` | Minor (1.1.0 → 1.2.0) |
+| `chore:`, `docs:`, `ci:`, `test:`, `refactor:`, `style:`, `build:` | No release on their own |
+| Other non-breaking types | No release |
+
+If publishing fails and the version is missing from GitHub Packages, run the CI/CD workflow from `master` using **Actions → Run workflow** and enter the exact existing release tag.
