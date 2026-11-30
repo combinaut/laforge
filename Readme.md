@@ -16,9 +16,13 @@ Key features:
 ## Setup
 1. Add **Laforge** to your Gemfile:
 
-  ```ruby
-  gem 'combinaut_laforge', github: 'combinaut/laforge', require: 'laforge'
-  ```
+   ```ruby
+   source "https://rubygems.pkg.github.com/combinaut" do
+     gem "combinaut_laforge"
+   end
+   ```
+
+   Installing the gem from GitHub Packages requires a classic GitHub personal access token with `read:packages`, even when the package is public. See the [GitHub RubyGems registry docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-rubygems-registry).
 
 2. Create the tables:
 
@@ -62,7 +66,7 @@ Declare each association, attribute group and `match_by` attribute in one call o
 
 ## Upgrading
 
-If your Gemfile uses the old `laforge` gem name, change it to `combinaut_laforge` and add `require: 'laforge'`.
+If your Gemfile uses the old `laforge` gem name, change it to `combinaut_laforge`.
 
 ### Upgrading from 0.0.1.alpha to 1.0
 
@@ -1139,8 +1143,6 @@ A member's own `data_source_names` and `data_source?` count only the sources wit
 ## Releasing
 
 Release Please opens or updates a release PR when a releasable change lands on `master`. Merging the release PR tags the version and publishes `combinaut_laforge` to [GitHub Packages](https://rubygems.pkg.github.com/combinaut).
-
-Installing the gem from GitHub Packages requires a classic GitHub personal access token with `read:packages`, even when the package is public. See the [GitHub RubyGems registry docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-rubygems-registry).
 
 Squash-merge PRs and use a Conventional Commit title as the squash commit title. To mark a breaking change with a footer, edit the squash commit message when merging. A footer only in the PR description has no effect.
 
