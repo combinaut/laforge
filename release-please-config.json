@@ -1,0 +1,14 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "1413c16fe33315c659966b7b679f637d241a086d",
+  "packages": {
+    ".": {
+      "release-type": "ruby",
+      "component": "combinaut_laforge",
+      "include-component-in-tag": false,
+      "bump-minor-pre-major": true,
+      "version-file": "lib/laforge/version.rb",
+      "changelog-path": "CHANGELOG.md"
+    }
+  }
+}

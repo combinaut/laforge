@@ -1,4 +1,4 @@
-# LaForge [![Gem Version](https://badge.fury.io/rb/laforge.svg)](https://badge.fury.io/rb/laforge)
+# LaForge
 
 By [Combinaut](http://www.combinaut.com).
 
@@ -17,7 +17,7 @@ Key features:
 1. Add **Laforge** to your Gemfile:
 
   ```ruby
-  gem 'laforge', github: 'combinaut/laforge'
+  gem 'combinaut_laforge', github: 'combinaut/laforge', require: 'laforge'
   ```
 
 2. Create the tables:
@@ -1133,3 +1133,19 @@ A member's own `data_source_names` and `data_source?` count only the sources wit
   ```
 
 `spec/lib/association_importer_scenarios_spec.rb` walks through these cases over several import runs, and `spec/lib/association_capabilities_spec.rb` covers each capability.
+
+## Releasing
+
+Release Please opens or updates a release PR when a releasable change lands on `master`. Merging the release PR tags the version and publishes `combinaut_laforge` to [GitHub Packages](https://rubygems.pkg.github.com/combinaut).
+
+Squash-merge PRs and use a Conventional Commit title as the squash commit title.
+
+| PR title starts with | Release |
+|---|---|
+| `fix:` | Patch (1.1.0 → 1.1.1) |
+| `feat:` | Minor (1.1.0 → 1.2.0) |
+| `feat!:` / `fix!:` or a `BREAKING CHANGE:` footer | Major (1.1.0 → 2.0.0), or minor below 1.0 |
+| `chore:`, `docs:`, `ci:`, `test:`, `refactor:` | No release on its own |
+| Non-Conventional title | Ignored for releases and the changelog |
+
+If publishing fails, run the CI/CD workflow manually from **Actions → Run workflow** and enter the release tag.
