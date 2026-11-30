@@ -18,7 +18,7 @@ Gem::Specification.new do |s|
     "github_repo" => "ssh://github.com/combinaut/laforge"
   }
 
-  s.files = Dir["{app,config,db,lib}/**/*", "MIT-LICENSE", "Rakefile", "README.md"]
+  s.files = Dir["{app,config,db,lib}/**/*", "MIT-LICENSE", "Rakefile", "Readme.md"]
 
   s.add_dependency 'activemodel', '>= 8.1.4.1'
   s.add_dependency 'activerecord', '>= 8.1.4.1'
