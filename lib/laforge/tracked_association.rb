@@ -11,8 +11,10 @@ module LaForge
   # `dependent:` option. What a member list says about a member besides its key waits there as pending until a forge
   # includes the member, and is then recorded on the member as the source's entries, like attributes recorded on the
   # member directly. So nothing is created for a member membership excludes, and a member's attributes are resolved on
-  # the member alone. The owner's forge forges the members it records on or withdraws a source from, and any other
-  # member is forged on its own.
+  # the member alone. The owner's forge forges the members it records on or withdraws a source from, and each loaded
+  # member with a loaded entry that newly counts as expired, its own or one on a loaded member below it. That includes
+  # an expiry on a source that fired while recording on the member directly, and then the forge applies that recording's
+  # other values too. Any other member is forged on its own.
   #
   # Withdrawing a source from a member drops the source's entries on the member, and makes each of its member lists for
   # the member's own tracked associations withdraw every member it named. A forge withdraws each source whose member
@@ -48,6 +50,19 @@ module LaForge
           member_lists = (entries[owner_id] || []).to_h { |entry| [entry.source, MemberList.new(entry.value)] }
           values = values_by_source(config, member_lists, rows_by_owner[owner_key] || [], member_entries)
           result[owner_id] = values if values.any?
+        end
+      end
+
+      # @api private
+      # Whether `record`, or a loaded member below it, has a loaded entry that newly counts as expired: one with an
+      # unsaved expiry that has passed. Reads only what is loaded, so it makes no query.
+      def newly_expired_entry?(record)
+        entries = record.association(:data_entries)
+        return true if entries.loaded? && entries.target.any? { |entry| entry.will_save_change_to_expires_at? && entry.expired? }
+
+        record.class.laforge.associations.each_value.any? do |config|
+          association = record.association(config.name.to_sym)
+          association.loaded? && Array.wrap(association.target).any? { |member| newly_expired_entry?(member) }
         end
       end
 
@@ -269,14 +284,14 @@ module LaForge
     end
 
     # Applies membership to the owner's members in memory, for the owner's save to write. It also forges each loaded
-    # member with an unsaved change to the expiry of one of its loaded entries, whoever changed it, as
-    # `expire_data_entries` does, so a member falls back at its owner's forge. When no member list counts, as when every
-    # one has expired, it only drops the members earlier forges built and the owner has not saved, and forges those
-    # members.
+    # member with an entry that newly counts as expired (see `newly_expired_entry?`), whoever expired it, so a member
+    # `expire_data_entries` reached falls back at its owner's forge. When no member list counts, as when every one has
+    # expired, the forge applies no membership. In that case it only drops the members earlier forges built and the
+    # owner has not saved, and forges those loaded members.
     def forge
       if member_lists.empty?
         discard_created if created.any?
-        expiry_changed(association.loaded? ? config.members_of(owner) : []).each(&:forge)
+        config.members_of(owner).select { |member| TrackedAssociation.newly_expired_entry?(member) }.each(&:forge) if association.loaded?
         return
       end
 
@@ -690,17 +705,10 @@ module LaForge
     end
 
     # Forges each member the forge recorded pending items on or withdrew a source from, and each of `records` with an
-    # unsaved change to an expiry
+    # entry that newly counts as expired (see `newly_expired_entry?`)
     def forge_members(records)
-      (recorded_on + withdraw_from_members(records) + expiry_changed(records)).uniq.each(&:forge)
-    end
-
-    # Returns the members among `records` whose loaded entries include one with an unsaved change to its expiry. Entries
-    # that are not loaded have none.
-    def expiry_changed(records)
-      records.select do |record|
-        record.association(:data_entries).loaded? && record.data_entries.any?(&:will_save_change_to_expires_at?)
-      end
+      newly_expired = records.select { |record| TrackedAssociation.newly_expired_entry?(record) }
+      (recorded_on + withdraw_from_members(records) + newly_expired).uniq.each(&:forge)
     end
 
     # Withdraws each source whose member list excludes or withdrew a member from that member, for each saved one of

@@ -536,7 +536,8 @@ The owner's forge finds those members by their unsaved changes:
 
 - **Each forge before the save forges them again**, since their expiries are still unsaved.
 - **Once the place is saved or reloaded**, each member takes the expiry at its own next forge, as any expired entry does. `LaForge::DataEntry.expiring(before:)` finds them.
-- **A loaded member with an unsaved change to an entry's expiry is forged with its owner**, whoever changed it.
+- **A loaded member with an entry that newly counts as expired is forged with its owner**, whoever expired it, and so is a member above one. A member whose expiry has not passed yet, or whose expiry a recording cleared, is not.
+- **An expiry on a source that fires while recording on a loaded member directly** counts too, so the owner's forge forges that member and applies the recording's other values with it.
 
 `member_sources` leaves the expired member list out, as forging does, so `listed_by` no longer names its source. `source_values` returns what each source said, expired or not, so it still returns the members of the expired member list, for matching a returning source's rows to the members it listed before.
 

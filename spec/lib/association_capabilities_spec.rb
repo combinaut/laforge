@@ -2330,22 +2330,23 @@ describe 'Association tracking capabilities' do
       place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Shared Low')] }, low)
       place.forge!
       place.reload
-      corner_cafe = place.tenants.to_a.sole # the loaded member
-      allow(corner_cafe).to receive(:forge).and_call_original
+      corner_cafe = place.tenants.to_a.sole # the loaded member, which `sole` on the association would query for again
 
       place.expire_data_entries(high)
       place.forge(attributes: [:name])
-      expect(corner_cafe).not_to have_received(:forge)
+      expect(corner_cafe.name).to eq('Shared High')
 
       place.forge
+      expect(corner_cafe.name).to eq('Shared Low')
+      corner_cafe.name = 'Changed before the save'
       place.forge
+      expect(corner_cafe.name).to eq('Shared Low') # forged again
       place.save!
 
-      expect(corner_cafe).to have_received(:forge).twice
       expect(Tenant.sole.name).to eq('Shared Low')
     end
 
-    it "forges a loaded member with an unsaved change to one of its entries' expiry, whoever changed it", capability: 'C275' do
+    it 'forges a loaded member with an entry that newly counts as expired, whoever expired it', capability: 'C275' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High')] }, high)
       place.forge!
       place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Shared Low')] }, low)
@@ -2447,6 +2448,68 @@ describe 'Association tracking capabilities' do
       place.save!
 
       expect(Marker.count).to eq(0)
+    end
+
+    context 'when something else changes the expiry of an entry on a loaded member' do
+      before do
+        place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, low)
+        place.forge!
+        place.reload
+      end
+
+      let(:corner_cafe) { place.tenants.to_a.sole } # the loaded member
+
+      it 'leaves the member to its own forge when a recording on it gives an expiry that has not passed', capability: 'C281' do
+        corner_cafe.record_data_entries({ name: 'Pop-up' }, top, expires_at: 2.weeks.from_now)
+        place.forge
+
+        expect(corner_cafe.name).to eq('Corner Café')
+      end
+
+      it 'leaves the member to its own forge when a recording on it clears an expiry', capability: 'C282' do
+        Tenant.sole.tap { |member| member.record_data_entries({ name: 'Pop-up' }, top, expires_at: 1.second.ago) }.save!
+        place.reload
+        corner_cafe.record_data_entries({ name: 'Pop-up' }, top)
+        place.forge
+
+        expect(corner_cafe.name).to eq('Corner Café')
+      end
+
+      it "forges the member when a recording on it fires an expiry on a source, applying the recording's other values too", capability: 'C283' do
+        Tenant.sole.tap { |member| member.forge! { member.record_data_entries({ name: 'Pop-up' }, top, expires_on: low) } }
+        place.reload
+        corner_cafe.record_data_entries({ name: 'Corner Café & Bakery', unit: '2B' }, low) # a different name from low, which fires top's expiry
+        place.forge
+
+        expect(corner_cafe).to have_attributes(name: 'Corner Café & Bakery', unit: '2B')
+      end
+    end
+
+    it 'tells which members have an entry that newly counts as expired from what is loaded, without a query', capability: 'C295' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', opening_hours: week('08:00', days: 1..1))] }, high)
+      place.forge!
+      place.reload
+      place.expire_data_entries(high)
+
+      expect(count_queries { expect(LaForge::TrackedAssociation.newly_expired_entry?(place.tenants.to_a.sole)).to be(true) }).to eq(0)
+    end
+
+    it 'forges a member whose own entries changed nothing when an entry below it newly counts as expired', capability: 'C284' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'From High', opening_hours: week('08:00', days: 1..1))] }, high)
+      place.forge!
+      corner_cafe = Tenant.sole
+      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'From Low', opening_hours: [{ day: 1, opens_at: '09:00' }])] }, low)
+      place.forge!
+      place.reload.forge! { place.expire_data_entries(high) } # an earlier run, whose expiries are saved
+      monday = corner_cafe.opening_hours.sole
+      monday.forge! { monday.record_data_entries({ opens_at: '07:00' }, high) } # recorded on the hour directly
+      expect(monday.reload.opens_at).to eq('07:00')
+
+      travel 1.hour do
+        place.reload.forge! { place.expire_data_entries(high) }
+      end
+
+      expect(monday.reload.opens_at).to eq('09:00')
     end
 
     it 'leaves the expired member list out of member_sources, and keeps its members in source_values', capability: 'C267' do

@@ -107,8 +107,8 @@ module LaForge
     # expiring, forging and saving take one save. Recording from the source again clears the expiry.
     # Expiring a member list removes no member. It also expires the source's entries on each member the member list
     # names, down every level. A forge of this record before the save forges those members, as it forges every loaded
-    # member with an unsaved change to an expiry (see `TrackedAssociation#forge`), so each falls back to the other
-    # sources' values.
+    # member with an entry that newly counts as expired (see `TrackedAssociation.newly_expired_entry?`), so each falls
+    # back to the other sources' values.
     # Pass `attributes` to expire only the entries for those attributes. An attribute in a group expires the source's
     # entries for its whole group, and a belongs_to its reference columns. Raises InvalidAttributeName, as recording
     # does, for a name that is not an attribute with a writer, a belongs_to or a tracked association.
