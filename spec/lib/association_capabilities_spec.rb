@@ -2450,6 +2450,37 @@ describe 'Association tracking capabilities' do
       expect(Marker.count).to eq(0)
     end
 
+    it 'reads the members and their entries two levels deep with a number of queries that does not grow with the number of members', capability: 'C279' do
+      high # created outside the savepoints, which each count rolls back so it starts from the same rows
+      queries = [2, 5].map do |count|
+        counted = nil
+        ActiveRecord::Base.transaction(requires_new: true) do
+          owner = Place.create!(name: "Place with #{count} tenants")
+          owner.record_data_entries({ tenants: (1..count).map { |index| tenant("T-#{index}", name: "Tenant #{index}", opening_hours: week('08:00', days: 1..2)) } }, high)
+          owner.forge!
+          owner.reload
+          counted = count_queries { owner.expire_data_entries(high) }
+          raise ActiveRecord::Rollback
+        end
+        counted
+      end
+
+      expect(queries.uniq.size).to eq(1)
+    end
+
+    it 'loads no member of an association where the source has no member list', capability: 'C297' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', opening_hours: week('08:00'))] }, low)
+      place.forge!
+      place.reload.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, high) }
+      place.reload
+      tables = []
+      sql = ->(*, payload) { tables << payload[:sql][/FROM `(\w+)`/, 1] }
+
+      ActiveSupport::Notifications.subscribed(sql, 'sql.active_record') { place.expire_data_entries(high) }
+
+      expect(tables).not_to include('opening_hours')
+    end
+
     it 'expires the entries on every row with a listed key, without raising for duplicate keys as a forge does', capability: 'C280' do
       place.record_data_entries({ place_categories: categories(cafe) }, high)
       place.forge!

@@ -272,6 +272,7 @@ module LaForge
     def expire_listed_members(list, source_id, at)
       by_key = config.members_of(owner).group_by { |record| config.record_key(record) }
       members = list.listed_keys(config).flat_map { |member| config.key_of(member).then { |key| by_key[key] || [created[key]].compact } }
+      preload_for_expiry(members, source_id)
       members.each { |member| member.laforge.expire_source_entries(source_id, nil, at) }
     end
 
@@ -953,6 +954,24 @@ module LaForge
 
     def association
       owner.association(config.name.to_sym)
+    end
+
+    # Preloads the entries of the saved `members` and, for each of their tracked associations, its members and their
+    # entries on the members the source has a member list for, so expiring issues no per-member query. An association
+    # already loaded is left as it is, with its unsaved changes.
+    def preload_for_expiry(members, source_id)
+      saved = members.reject(&:new_record?)
+      return if saved.empty?
+
+      preload(saved, :data_entries)
+      config.klass.laforge.associations.each_value do |nested|
+        listing = saved.select { |member| member.data_entries.any? { |entry| entry.source_id == source_id && entry.attribute_name == nested.name } }
+        preload(listing, nested.name.to_sym => :data_entries) if listing.any?
+      end
+    end
+
+    def preload(records, associations)
+      ::ActiveRecord::Associations::Preloader.new(records: records, associations: associations).call
     end
   end
 end
