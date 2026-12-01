@@ -111,9 +111,12 @@ module LaForge
       Expiring.trigger(expires_when)
     end
 
-    # Sets `expires_at` to `at`, unless the change already expires at or before `at`
+    # Sets `expires_at` to `at`, unless the change already expires at or before `at`. Returns whether it changed it.
     def expire(at)
-      self.expires_at = at if expires_at.nil? || expires_at > at
+      return false unless expires_at.nil? || expires_at > at
+
+      self.expires_at = at
+      true
     end
 
     # @api private

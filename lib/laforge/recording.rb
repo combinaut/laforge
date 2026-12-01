@@ -4,7 +4,7 @@ module LaForge
   module Recording
     extend ActiveSupport::Concern
 
-    API = %i[record_data_entry record_data_entries remove_data_entries withdraw_source].freeze
+    API = %i[record_data_entry record_data_entries remove_data_entries withdraw_source expire_data_entries].freeze
 
     # RECORDED_COLUMNS are the columns of an entry that a recording makes the change again by changing (see Expiring)
     RECORDED_COLUMNS = ['value', *Expiring::COLUMNS].freeze
@@ -100,6 +100,36 @@ module LaForge
       end
     end
 
+    # Expires the source's entries on this record now, as when the source no longer provides the record. The entries are
+    # kept, and forging leaves them out as it leaves out an entry whose expiry has fired (see Expiring). An entry that
+    # has already expired keeps its expiry, so expiring again changes nothing. An entry waiting on another source
+    # that this call expires no longer names that source, since the call ended it. Written when the record is saved, so
+    # expiring, forging and saving take one save. Recording from the source again clears the expiry.
+    # Expiring a member list removes no member. It also expires the source's entries on each member the member list
+    # names, down every level. A forge of this record before the save forges those members, as it forges every loaded
+    # member with an unsaved change to an expiry (see `TrackedAssociation#forge`), so each falls back to the other
+    # sources' values.
+    # Pass `attributes` to expire only the entries for those attributes. An attribute in a group expires the source's
+    # entries for its whole group, and a belongs_to its reference columns. Raises InvalidAttributeName, as recording
+    # does, for a name that is not an attribute with a writer, a belongs_to or a tracked association.
+    def expire_data_entries(source, attributes: nil)
+      names = attributes.nil? ? nil : self.class.with_groups(Array.wrap(attributes).flat_map { |name| entry_attribute_names(name) })
+      expire_source_entries(DataSource.normalize_source_id(source), names, Time.current) # one time for every entry the call expires
+      nil
+    end
+
+    # @api private
+    # Expires at `at` the source's entries for `attribute_names`, or all of them when nil, leaving out entries marked for
+    # destruction, and the source's entries on the members each of its member lists names (see
+    # `TrackedAssociation#expire_listed_members`)
+    def expire_source_entries(source_id, attribute_names, at)
+      source_entries(source_id, attribute_names).each do |data_entry|
+        expire_on_its_own(data_entry, at)
+        config = associations[data_entry.attribute_name]
+        TrackedAssociation.new(record, config).expire_listed_members(MemberList.new(data_entry.value), source_id, at) if config
+      end
+    end
+
     # @api private
     # Records one attribute, without checking its group. A `belongs_to` is recorded as its reference columns (see
     # `reference_columns`). Raises for any other association LaForge does not track, an attribute with no setter, a
@@ -110,8 +140,7 @@ module LaForge
         return reference_columns(reflection, value).each { |column, column_value| write_data_entry(column, column_value, source, settings: settings, recorded_at: recorded_at) }
       end
 
-      raise InvalidAttributeName, "#{record.class.name}##{attribute_name} is not a tracked association" if reflection
-      raise InvalidAttributeName, "Cannot set #{attribute_name} on #{record.class.name}" unless record.respond_to?("#{attribute_name}=")
+      entry_attribute_names(attribute_name) # raises for any other association, and for an attribute with no writer
       RecordingSettings.assert_none_in!(value, where: "Recording #{record.class.name}##{attribute_name}")
       raise InvalidValue, "Cannot record #{value.class} for #{record.class.name}##{attribute_name}; values are stored as JSON, so record a string, number, boolean, date, nil, or an array or hash of those" unless DataEntry.storable?(value)
 
@@ -181,7 +210,7 @@ module LaForge
     # `owner` is saved, and each of its member lists in the record's tracked associations withdraws every member it
     # named. Returns whether the source had any entry on the record not marked for destruction.
     def withdraw(source_id, owner)
-      entries = filter_data_entries_in_memory(sources: source_id).reject(&:marked_for_destruction?)
+      entries = source_entries(source_id)
       entries.each do |data_entry|
         if (config = associations[data_entry.attribute_name])
           data_entry.value = MemberList.new(data_entry.value).withdrawing_all(config)
@@ -317,6 +346,36 @@ module LaForge
       association = TrackedAssociation.new(record, associations[name])
       before = previous.nil? ? MemberList.none : MemberList.new(previous)
       [association.recognized(before), association.recognized(MemberList.new(current))]
+    end
+
+    # Returns the source's entries matching `attribute_names`, or all of them when nil, without those marked for
+    # destruction
+    def source_entries(source_id, attribute_names = nil)
+      filter_data_entries_in_memory(attributes: attribute_names, sources: source_id).reject(&:marked_for_destruction?)
+    end
+
+    # Expires the entry at `at` (see `Expiring#expire`), and when that changes its expiry, drops the source it expired
+    # on, so the row does not name that source as what ended it. Returns whether it changed the expiry.
+    def expire_on_its_own(data_entry, at)
+      return false unless data_entry.expire(at)
+
+      data_entry.assign_attributes(expires_on_source_id: nil, expires_when: Expiring::CHANGES)
+      true
+    end
+
+    # Returns the names of the entries recording `attribute_name` writes, as strings: a belongs_to's reference columns,
+    # or the name itself for a tracked association or an attribute with a writer. Raises InvalidAttributeName for any
+    # other association, and for a name with no writer.
+    def entry_attribute_names(attribute_name)
+      name = attribute_name.to_s
+      return [name] if associations.key?(name)
+
+      reflection = record.class.reflect_on_association(name)
+      return reference_columns(reflection, nil).keys if reflection&.belongs_to?
+      raise InvalidAttributeName, "#{record.class.name}##{name} is an association LaForge does not track. Declare it with `laforged associations:`, or save it outside LaForge" if reflection
+      raise InvalidAttributeName, "Cannot set #{name} on #{record.class.name}; pass an attribute #{record.class.name} has a writer for" unless record.respond_to?("#{name}=")
+
+      [name]
     end
 
     # Returns { foreign_key => key, foreign_type => class name } for `target`, a record or nil, assigned to the

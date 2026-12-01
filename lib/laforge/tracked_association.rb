@@ -249,6 +249,14 @@ module LaForge
       end
     end
 
+    # Expires at `at` the source's entries on each member `list`, the source's member list, names, which are its own
+    # entries and those on its members down every level (see `Recording#expire_source_entries`). A new member is the one
+    # a forge built for it and the owner has not saved yet.
+    def expire_listed_members(list, source_id, at)
+      keys = list.listed_keys(config).map { |member| config.key_of(member) }
+      keys.filter_map { |key| existing[key] || created[key] }.each { |member| member.laforge.expire_source_entries(source_id, nil, at) }
+    end
+
     # Returns the expiries in every one of the owner's member lists for the association, as
     # [{ source_id:, key:, expires_at:, expires_on_source_id: }]. Expired items are included, and so are the member
     # lists of inactive sources, expired member lists and member lists marked for destruction.
@@ -260,10 +268,17 @@ module LaForge
       end
     end
 
-    # Applies membership to the owner's members in memory, for the owner's save to write. Does nothing when no source
-    # has a member list for the association.
+    # Applies membership to the owner's members in memory, for the owner's save to write. It also forges each loaded
+    # member with an unsaved change to the expiry of one of its loaded entries, whoever changed it, as
+    # `expire_data_entries` does, so a member falls back at its owner's forge. When no member list counts, as when every
+    # one has expired, it only drops the members earlier forges built and the owner has not saved, and forges those
+    # members.
     def forge
-      return if member_lists.empty?
+      if member_lists.empty?
+        discard_created if created.any?
+        expiry_changed(association.loaded? ? config.members_of(owner) : []).each(&:forge)
+        return
+      end
 
       include_removed_members
       recognize_tombstones(save: true)
@@ -300,15 +315,16 @@ module LaForge
       }.tap { |result| result[:skipped] = skipped.map { |member| config.key_hash(member) } if skipped.any? }
     end
 
-    # Names each saved member of `created` by its id in every member list of the association that has not expired, in
-    # place of its placeholder key. Each changed member list is saved at once and keeps its recorded_at, since its
-    # source said nothing new.
+    # Names each saved member of `created` by its id in every member list of the association that has not expired, or
+    # whose expiry the same save wrote, in place of its placeholder key. A member list that had expired before may name
+    # an old new member by a token another source now uses. Each changed member list is saved at once and keeps its
+    # recorded_at, since its source said nothing new.
     def name_created(created)
       names = created.select { |_, record| record.persisted? }.transform_values { |record| config.key_hash(record) }
       return if names.empty?
 
       owner.laforge.filter_data_entries_in_memory(attributes: config.name).each do |entry|
-        next if entry.destroyed? || entry.marked_for_destruction? || entry.expired?
+        next if entry.destroyed? || entry.marked_for_destruction? || (entry.expired? && !entry.saved_change_to_expires_at?)
 
         value = MemberList.new(entry.value).renamed(config, names)
         entry.update!(value: value) unless value == entry.value
@@ -588,11 +604,15 @@ module LaForge
     end
 
     # Drops from `created` the members an earlier forge built, not saved yet, that membership does not include, and
-    # takes a collection's out of the association
+    # takes each out of the association, so the owner's save does not create it
     def discard_created
       (created.keys - included_keys).each do |key|
         record = created.delete(key)
-        association.target.delete(record) if config.collection?
+        if config.collection?
+          association.target.delete(record)
+        elsif association.target.equal?(record)
+          association.target = nil
+        end
       end
     end
 
@@ -662,9 +682,18 @@ module LaForge
       records.each_with_index { |record, index| record[config.order_column] = config.order_descending ? records.size - 1 - index : index }
     end
 
-    # Forges each member the forge recorded pending items on or withdrew a source from
+    # Forges each member the forge recorded pending items on or withdrew a source from, and each of `records` with an
+    # unsaved change to an expiry
     def forge_members(records)
-      (recorded_on + withdraw_from_members(records)).uniq.each(&:forge)
+      (recorded_on + withdraw_from_members(records) + expiry_changed(records)).uniq.each(&:forge)
+    end
+
+    # Returns the members among `records` whose loaded entries include one with an unsaved change to its expiry. Entries
+    # that are not loaded have none.
+    def expiry_changed(records)
+      records.select do |record|
+        record.association(:data_entries).loaded? && record.data_entries.any?(&:will_save_change_to_expires_at?)
+      end
     end
 
     # Withdraws each source whose member list excludes or withdrew a member from that member, for each saved one of

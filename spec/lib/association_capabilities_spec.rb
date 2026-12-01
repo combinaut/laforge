@@ -367,7 +367,7 @@ describe 'Association tracking capabilities' do
     it 'applies edits to only the members they name, at every nested level, keeping the rest of the member list', capability: 'C87' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', opening_hours: week('08:00', days: [1, 2]))] }, low)
       place.forge!
-      corner_cafe = place.tenants.sole
+      corner_cafe = place.tenants.to_a.sole # the loaded member
 
       place.record_data_entries({ tenants: { include: [{ id: corner_cafe.id, opening_hours: { include: [{ day: 3, opens_at: '10:00' }], exclude: [{ day: 2 }] } }] } }, top, mode: :edit)
       place.record_data_entries({ tenants: [{ id: corner_cafe.id, unit: '9Z' }, { name: 'Harbor Books' }] }, top, mode: :edit) # a second edit before forging
@@ -483,7 +483,7 @@ describe 'Association tracking capabilities' do
     it "withdraws a source from a member its complete list leaves out while another source includes it, including the member's own member lists", capability: 'C85' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', unit: '1A', opening_hours: week('08:00', days: [1]))] }, low)
       place.forge!
-      corner_cafe = place.tenants.sole
+      corner_cafe = place.tenants.to_a.sole # the loaded member
       place.record_data_entries({ tenants: { include: [{ id: corner_cafe.id, name: 'Corner Café' }] } }, top, mode: :edit)
       place.forge!
 
@@ -500,7 +500,7 @@ describe 'Association tracking capabilities' do
     it 'withdraws a source from the members it listed when it is withdrawn from the owner, and destroys its member lists the forge empties', capability: 'C86' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', unit: '1A')] }, low)
       place.forge!
-      corner_cafe = place.tenants.sole
+      corner_cafe = place.tenants.to_a.sole # the loaded member
       place.record_data_entries({ tenants: { include: [{ id: corner_cafe.id, name: 'Corner Café' }] } }, top, mode: :edit)
       place.forge!
 
@@ -572,7 +572,7 @@ describe 'Association tracking capabilities' do
     it 'gives a precedence passed with a list to everything the payload says, and only membership to members passed as records', capability: 'C61' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'From Low')] }, low)
       place.forge!
-      corner_cafe = place.tenants.sole
+      corner_cafe = place.tenants.to_a.sole # the loaded member
       place.record_data_entries({ tenants: [tenant('T-1', name: 'From Low', opening_hours: week('08:00', days: [1])), tenant('T-2', name: 'Only Low')] }, low, precedence: 50)
       place.record_data_entries({ tenants: [tenant('T-1', name: 'From High', opening_hours: week('09:00', days: [1]))] }, high)
       place.forge!
@@ -2185,6 +2185,229 @@ describe 'Association tracking capabilities' do
       expect(place.reload.name).to eq('Harbor Building')
       expect(categories_of(place)).to contain_exactly(cafe, bakery) # the duplicate's row moved, and no member list names it
       expect(place.data_entries.with_attribute(:place_categories).sole).to have_attributes(value: categories(cafe).map(&:stringify_keys), expires_at: nil)
+    end
+  end
+
+  describe "expiring a source's entries on an owner" do
+    def entries_of(record, source) = record.data_entries.reload.with_source(source).index_by(&:attribute_name)
+
+    it 'removes no member, and a member another source lists falls back to its values at the same forge', capability: 'C262' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Only High'), tenant('T-2', name: 'Shared High')] }, high)
+      place.forge!
+      place.reload.record_data_entries({ tenants: [tenant('T-2', name: 'Shared Low')] }, low)
+      place.forge!
+
+      place.reload.forge! { place.expire_data_entries(high) }
+
+      expect(place.reload.tenants.order(:external_id).pluck(:external_id, :name)).to eq([['T-1', 'Only High'], ['T-2', 'Shared Low']]) # T-1 keeps the value no other source has
+      expect(entries_of(place, high)['tenants']).to be_expired
+      Tenant.find_each { |member| expect(entries_of(member, high).values).to all(be_expired) }
+      expect(entries_of(Tenant.find_by!(external_id: 'T-2'), low).values).to all(have_attributes(expires_at: nil))
+    end
+
+    it 'reaches the members of members, down every level', capability: 'C263' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'From High', opening_hours: week('08:00', days: 1..1))] }, high)
+      place.forge!
+      corner_cafe = Tenant.find_by!(external_id: 'T-1')
+      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'From Low', opening_hours: week('09:00', days: 1..1))] }, low)
+      place.forge!
+      expect(corner_cafe.reload.opening_hours.pluck(:opens_at)).to eq(['08:00'])
+
+      place.reload.forge! { place.expire_data_entries(high) }
+
+      expect(corner_cafe.reload).to have_attributes(name: 'From Low')
+      expect(corner_cafe.opening_hours.pluck(:day, :opens_at)).to eq([[1, '09:00']])
+      expect(entries_of(corner_cafe, high)['opening_hours']).to be_expired
+      expect(entries_of(corner_cafe.opening_hours.sole, high).values).to all(be_expired)
+    end
+
+    it 'clears the expiry on the member entries the source records when it lists the members again', capability: 'C264' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High', unit: '1A')] }, high)
+      place.forge!
+      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Shared Low')] }, low)
+      place.forge!
+      place.reload.forge! { place.expire_data_entries(high) }
+      corner_cafe = Tenant.find_by!(external_id: 'T-1')
+      expect(corner_cafe.name).to eq('Shared Low')
+
+      place.reload.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High')] }, high) }
+
+      expect(corner_cafe.reload.name).to eq('Shared High')
+      expect(entries_of(corner_cafe, high).transform_values(&:expired?)).to eq('external_id' => false, 'name' => false, 'unit' => true) # the unit it no longer provides stays expired
+      expect(entries_of(place, high)['tenants']).not_to be_expired
+    end
+
+    it 'reaches only the associations passed in attributes:', capability: 'C265' do
+      place.record_data_entries({ name: 'High Name', tenants: [tenant('T-1', name: 'Corner Café')], marker: { label: 'H' } }, high)
+      place.forge!
+
+      place.reload.forge! { place.expire_data_entries(high, attributes: %i[marker]) }
+
+      expect(entries_of(place, high).transform_values(&:expired?)).to eq('name' => false, 'tenants' => false, 'marker' => true)
+      expect(entries_of(place.marker, high).values).to all(be_expired) # a has_one's member, saved with the owner
+      expect(entries_of(Tenant.sole, high).values).to all(have_attributes(expires_at: nil))
+    end
+
+    it 'forges only the members whose entries it expired', capability: 'C266' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books')] }, low)
+      place.forge!
+      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'From High')] }, high, mode: :partial)
+      place.forge!
+      expect(Tenant.find_by!(external_id: 'T-1').name).to eq('From High')
+      Tenant.find_by!(external_id: 'T-2').update_column(:name, 'Changed outside LaForge')
+
+      place.reload.forge! { place.expire_data_entries(high) }
+
+      expect(place.reload.tenants.order(:external_id).pluck(:name)).to eq(['Corner Café', 'Changed outside LaForge'])
+    end
+
+    it 'writes nothing and publishes nothing when called again', capability: 'C269' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High', opening_hours: week('08:00', days: 1..1))] }, high)
+      place.forge!
+      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Shared Low')] }, low)
+      place.forge!
+      place.reload.forge! { place.expire_data_entries(high) }
+      writes = []
+      events = []
+      sql = ->(*, payload) { writes << payload[:sql] if payload[:sql].match?(/\A\s*(INSERT|UPDATE|DELETE)/i) }
+      changed = ->(*, payload) { events << payload }
+
+      travel 1.hour do
+        place.reload
+        ActiveSupport::Notifications.subscribed(sql, 'sql.active_record') do
+          ActiveSupport::Notifications.subscribed(changed, LaForge::DataEntry::CHANGED) { place.forge! { place.expire_data_entries(high) } }
+        end
+      end
+
+      expect(writes).to be_empty
+      expect(events).to be_empty
+    end
+
+    it 'forges the members when no member list counts any more, as when another source recorded on a member directly', capability: 'C270' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'From High')] }, high)
+      place.forge!
+      corner_cafe = Tenant.sole
+      corner_cafe.forge! { corner_cafe.record_data_entries({ name: 'Recorded on the tenant' }, low) }
+      expect(corner_cafe.reload.name).to eq('From High')
+
+      place.reload.forge! { place.expire_data_entries(high) }
+
+      expect(corner_cafe.reload.name).to eq('Recorded on the tenant')
+    end
+
+    it 'writes the expiry and the members it forged when the same instance is saved again after a save that raised', capability: 'C271' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High')] }, high)
+      place.forge!
+      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Shared Low')] }, low)
+      place.forge!
+      place.reload
+      place.name = nil # a place needs a name, so the save raises
+      expect { place.forge! { place.expire_data_entries(high) } }.to raise_error(ActiveRecord::RecordInvalid)
+      expect(LaForge::DataEntry.with_source(high).where.not(expires_at: nil)).not_to exist
+      expect(Tenant.sole.name).to eq('Shared High')
+
+      place.name = 'Harbor Building'
+      place.forge! { place.expire_data_entries(high) }
+
+      expect(LaForge::DataEntry.with_source(high).map(&:expired?)).to all(be(true))
+      expect(Tenant.sole.name).to eq('Shared Low')
+    end
+
+    it 'leaves each member to its own next forge once the owner is saved or reloaded before its forge', capability: 'C273' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High')] }, high)
+      place.forge!
+      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Shared Low')] }, low)
+      place.forge!
+      place.reload
+      corner_cafe = Tenant.sole
+
+      place.expire_data_entries(high)
+      place.save!
+      place.forge!
+      place.reload.forge!
+
+      expect(corner_cafe.reload.name).to eq('Shared High')
+      expect(entries_of(corner_cafe, high).values).to all(be_expired)
+      corner_cafe.forge!
+      expect(corner_cafe.reload.name).to eq('Shared Low')
+    end
+
+    it 'forges the members at every forge before the save, and leaves them to the next full forge after a forge of other attributes', capability: 'C274' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High')] }, high)
+      place.forge!
+      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Shared Low')] }, low)
+      place.forge!
+      place.reload
+      corner_cafe = place.tenants.to_a.sole # the loaded member
+      allow(corner_cafe).to receive(:forge).and_call_original
+
+      place.expire_data_entries(high)
+      place.forge(attributes: [:name])
+      expect(corner_cafe).not_to have_received(:forge)
+
+      place.forge
+      place.forge
+      place.save!
+
+      expect(corner_cafe).to have_received(:forge).twice
+      expect(Tenant.sole.name).to eq('Shared Low')
+    end
+
+    it "forges a loaded member with an unsaved change to one of its entries' expiry, whoever changed it", capability: 'C275' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High')] }, high)
+      place.forge!
+      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Shared Low')] }, low)
+      place.forge!
+      place.reload
+
+      place.tenants.to_a.sole.data_entries.select { |entry| entry.source_id == high.id }.each { |entry| entry.expire(Time.current) }
+      place.forge!
+
+      expect(Tenant.sole.name).to eq('Shared Low')
+    end
+
+    it 'leaves the expired member list out of member_sources, and keeps its members in source_values', capability: 'C267' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High')] }, high)
+      place.forge!
+      corner_cafe = Tenant.find_by!(external_id: 'T-1')
+      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Shared Low')] }, low)
+      place.forge!
+
+      place.reload.forge! { place.expire_data_entries(high) }
+
+      expect(place.reload.member_sources(:tenants, id: corner_cafe.id)).to include(membership: low, listed_by: [low], attributes: include('name' => low))
+      expect(place.source_values(:tenants)[high]).to eq([{ 'id' => corner_cafe.id, 'external_id' => 'T-1', 'name' => 'Shared High' }]) # what the source said, expired or not
+    end
+
+    it 'expires the entries on a new member a forge built and the owner has not saved, and names it by its id in the expired member list', capability: 'C268' do
+      place.record_data_entries({ tenants: [{ 'new' => 'draft-1', external_id: 'T-1', name: 'Corner Café' }] }, high)
+      place.forge
+
+      place.expire_data_entries(high)
+      place.save!
+
+      corner_cafe = Tenant.sole
+      expect(entries_of(corner_cafe, high).values).to be_present.and all(be_expired)
+      expect(entries_of(place, high)['tenants'].value).to eq([{ 'id' => corner_cafe.id }]) # a complete list is stored as the members it includes
+      expect(place.reload.source_values(:tenants)[high]).to eq([{ 'id' => corner_cafe.id, 'external_id' => 'T-1', 'name' => 'Corner Café' }])
+    end
+
+    it 'does not create a new member a forge built once a later forge finds no member list including it', capability: 'C272' do
+      place.record_data_entries({ tenants: [{ 'new' => 'draft-0', external_id: 'T-0', name: 'Harbor Books' }] }, low)
+      place.record_data_entries({ tenants: [{ 'new' => 'draft-1', external_id: 'T-1', name: 'Corner Café' }] }, high)
+      place.forge
+      place.expire_data_entries(high)
+      place.forge
+      place.save!
+      expect(Tenant.pluck(:external_id)).to eq(['T-0'])
+
+      other_place = Place.create!(name: 'Pier Shed')
+      other_place.record_data_entries({ tenants: [{ 'new' => 'draft-2', external_id: 'T-2', name: 'Kiosk' }] }, high)
+      other_place.forge
+      other_place.expire_data_entries(high) # the only member list, so the forge counts none
+      other_place.forge
+      other_place.save!
+      expect(other_place.tenants.reload).to be_empty
     end
   end
 
