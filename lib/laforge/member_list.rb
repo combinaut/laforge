@@ -21,8 +21,8 @@ module LaForge
   # - pending: what the source said about each included member besides its key (see `pending_item`), kept until a
   #   forge includes the member and records it on the member
   # - tombstones: what a partial list keeps of each member it excluded, once a forge has removed the member's row (see
-  #   `Tombstone` and `tombstone_item`). Every member list that has not expired names the member by the tombstone's
-  #   key from then on. A tombstone is kept until its source forgets the member, provides a complete list, or is
+  #   `Tombstone` and `tombstone_item`). Every member list, expired or not, names the member by the tombstone's key
+  #   from then on. A tombstone is kept until its source forgets the member, provides a complete list, or is
   #   withdrawn from the owner (see `withdrawing_all`).
   # - no_tombstone: the members a partial list excludes with `tombstone: false`. The first forge that leaves such a
   #   member out of the association forgets it, as a `forget:` edit would, so the member list keeps neither the

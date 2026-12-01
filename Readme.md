@@ -956,7 +956,7 @@ A form that adds a member often needs the record a forge creates for it, either 
     place.new_member(:tenants, 'draft-1').id             # the same tenant, now saved
   ```
 
-- A token is a non-blank String that identifies one new member among the association's new members on the owner, such as `SecureRandom.uuid` or a temporary id the client made unique. LaForge raises when another source's member list already names a new member by it. It cannot tell when one source uses the same token for two different members, so a row's position in a form is a poor one.
+- A token is a non-blank String that identifies one new member among the association's new members on the owner, such as `SecureRandom.uuid` or a temporary id the client made unique. LaForge raises when another source's member list already names a new member by it, whether or not that member list has expired. It cannot tell when one source uses the same token for two different members, so a row's position in a form is a poor one.
 - Recording the same token again before the save names the same new member, and creates no second one. A complete or partial list replaces what the earlier list said about it, and an edit adds to it, as for a member named by `id`.
 - `new_member` returns the same record after another forge, and after a save that fails validation, when nothing was saved and the token still identifies the member.
 - Once the owner is saved, its member lists name the member by `id`, and `new_member` on that owner goes on returning the saved record, so it works after `forge!` too. It returns nil once the owner is reloaded, or once a recording gives the same token to another new member.

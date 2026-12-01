@@ -2358,6 +2358,41 @@ describe 'Association tracking capabilities' do
       expect(Tenant.sole.name).to eq('Shared Low')
     end
 
+    it "raises for a token another source's expired member list names a new member by", capability: 'C276' do
+      place.record_data_entries({ tenants: [{ 'new' => 't1', external_id: 'T-1', name: 'Corner Café' }] }, high)
+      place.expire_data_entries(high)
+      place.save!
+
+      expect { place.record_data_entries({ tenants: { include: [{ 'new' => 't1', external_id: 'T-9', name: 'Harbor Books' }] } }, low, mode: :partial) }
+        .to raise_error(ArgumentError, %(Place#tenants: the token "t1" already names a new member in high's expired member list. Pass another token for this new member, or name the one high listed by its id once Place #{place.id} is saved))
+    end
+
+    it "names a member another source's partial list excluded by its tombstone's key in an expired member list too", capability: 'C306' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books')] }, high)
+      place.forge!
+      corner_cafe, harbor_books = Tenant.order(:external_id).to_a
+      place.reload.forge! { place.expire_data_entries(high) }
+
+      place.reload.forge! { place.record_data_entries({ tenants: { exclude: [{ id: harbor_books.id }] } }, low, mode: :partial) }
+
+      expect(Tenant.pluck(:name)).to eq(['Corner Café'])
+      tombstone_key = entries_of(place, low)['tenants'].value['exclude'].sole
+      expect(tombstone_key.keys).to eq([LaForge::AssociationConfig::TOMBSTONE])
+      expect(LaForge::MemberList.new(entries_of(place, high)['tenants'].value).include).to eq([{ 'id' => corner_cafe.id }, tombstone_key])
+    end
+
+    it 'names a new member by its id once a save that returned false is retried and succeeds', capability: 'C304' do
+      place.record_data_entries({ tenants: [{ 'new' => 't1', external_id: 'T-1', name: 'Corner Café' }] }, high)
+      place.forge
+      place.name = nil
+      expect(place.save).to be(false)
+
+      place.name = 'Harbor Building'
+      place.save!
+
+      expect(entries_of(place, high)['tenants'].value).to eq([{ 'id' => Tenant.sole.id }])
+    end
+
     it 'leaves the expired member list out of member_sources, and keeps its members in source_values', capability: 'C267' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High')] }, high)
       place.forge!

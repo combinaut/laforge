@@ -315,16 +315,16 @@ module LaForge
       }.tap { |result| result[:skipped] = skipped.map { |member| config.key_hash(member) } if skipped.any? }
     end
 
-    # Names each saved member of `created` by its id in every member list of the association that has not expired, or
-    # whose expiry the same save wrote, in place of its placeholder key. A member list that had expired before may name
-    # an old new member by a token another source now uses. Each changed member list is saved at once and keeps its
-    # recorded_at, since its source said nothing new.
+    # Names each saved member of `created` by its id, in place of its placeholder key, in every member list of the
+    # association, expired or not, since `source_values` and `withdraw_source` read what an expired one names. A member
+    # built by its key columns keeps that key. Each changed member list is saved at once and keeps its recorded_at, since
+    # its source said nothing new.
     def name_created(created)
       names = created.select { |_, record| record.persisted? }.transform_values { |record| config.key_hash(record) }
       return if names.empty?
 
       owner.laforge.filter_data_entries_in_memory(attributes: config.name).each do |entry|
-        next if entry.destroyed? || entry.marked_for_destruction? || (entry.expired? && !entry.saved_change_to_expires_at?)
+        next if entry.destroyed? || entry.marked_for_destruction?
 
         value = MemberList.new(entry.value).renamed(config, names)
         entry.update!(value: value) unless value == entry.value
@@ -454,21 +454,23 @@ module LaForge
 
     # Raises when one of `members`, key hashes the source's member list is to include, is a new member whose placeholder
     # key another source's member list includes, naming that source. The two sources' new members would otherwise be
-    # one member. Member lists that have expired or are marked for destruction are left out, as are the nested member
-    # lists a forge records from pending items, which were recorded before the forge could check them.
+    # one member. An expired member list counts too, since a forge names its members the same way as everywhere else
+    # (see `name_created`). Member lists marked for destruction are left out, as are the nested member lists a forge
+    # records from pending items, which were recorded before the forge could check them.
     def assert_placeholder_keys_unused!(members, source)
       placeholders = members.select { |member| config.new_member?(member) }.map { |member| config.key_of(member) }
       return if placeholders.empty? || owner.laforge.replaying?
 
       source_id = DataSource.normalize_source_id(source)
       owner.laforge.filter_data_entries_in_memory(attributes: config.name).each do |entry|
-        next if entry.source_id == source_id || entry.marked_for_destruction? || entry.expired?
+        next if entry.source_id == source_id || entry.marked_for_destruction?
 
         list = MemberList.new(entry.value)
         used = placeholders.find { |key| list.includes?(config, key) }
         next unless used
 
-        raise ArgumentError, "#{owner.class.name}##{config.name}: the #{config.describe_key(used)} already names a new member in #{entry.source.key}'s member list. " \
+        listing = entry.expired? ? "#{entry.source.key}'s expired member list" : "#{entry.source.key}'s member list"
+        raise ArgumentError, "#{owner.class.name}##{config.name}: the #{config.describe_key(used)} already names a new member in #{listing}. " \
                              "Pass another token for this new member, or name the one #{entry.source.key} listed by its #{config.klass.primary_key} " \
                              "once #{owner.class.name} #{owner.id.inspect} is saved"
       end
@@ -750,8 +752,8 @@ module LaForge
     end
 
     # Gives a tombstone to each member left in `existing`, which the forge removes, that a partial list excludes by an
-    # exclusion that has not expired. Every member list that has not expired names the member by the tombstone's key in
-    # place of its id. That includes inactive sources' member lists, so they still name it when the source is active
+    # exclusion that has not expired. Every member list, expired or not, names the member by the tombstone's key in place
+    # of its id. That includes inactive sources' member lists, so they still name it when the source is active
     # again. Each excluding member list keeps the tombstone.
     #
     # The member lists name the member by the tombstone's key rather than keep its id, because a new row can take a
@@ -767,7 +769,7 @@ module LaForge
         tombstone = { AssociationConfig::TOMBSTONE => SecureRandom.hex(8) }
         item = MemberList.tombstone_item(tombstone, tombstone_attributes(record), Time.current)
         all_member_lists.each do |entry, _|
-          next if entry.marked_for_destruction? || entry.expired?
+          next if entry.marked_for_destruction?
 
           list = MemberList.new(MemberList.new(entry.value).renamed(config, { key => tombstone }))
           tombstones = excluding.any? { |excluder, _| excluder.equal?(entry) } ? list.tombstones + [item] : list.tombstones
