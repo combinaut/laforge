@@ -489,6 +489,20 @@ When the source's entries were expired rather than destroyed, they are still the
     place.data_entries.without_source([business_directory, geocoder]).unexpired.exists?
   ```
 
+#### When the expired source listed members
+
+Expiring a member list removes no member. A member only that member list named becomes a row no member list names, which forging leaves alone. The source's entries on each member its member list names are expired too, down every level, and a forge of the place before its save forges those members, so a member another source lists falls back to that source's values at the same forge. When the source records again, what its member list says about each member clears the expiry of the member's entries it records. So expire a source only from the importer that records it: another caller recording from the source, such as on a member directly, clears the expiry each time, and the member's values switch back and forth between runs. To remove the members the source alone listed, withdraw it instead (see [When a source stops listing members](#when-a-source-stops-listing-members)).
+
+A new member that a forge built from the expired member list, and the owner has not saved, is not a row yet. The next forge finds no member list including it and drops it, so the owner's save does not create it. Saved before that forge, it is created with the source's entries on it expired.
+
+The owner's forge finds those members by their unsaved changes:
+
+- **Each forge before the save forges them again**, since their expiries are still unsaved.
+- **Once the place is saved or reloaded**, each member takes the expiry at its own next forge, as any expired entry does. `LaForge::DataEntry.expiring(before:)` finds them.
+- **A loaded member with an unsaved change to an entry's expiry is forged with its owner**, whoever changed it.
+
+`member_sources` leaves the expired member list out, as forging does, so `listed_by` no longer names its source. `source_values` returns what each source said, expired or not, so it still returns the members of the expired member list, for matching a returning source's rows to the members it listed before.
+
 ### Inspecting where values came from
 
   ```ruby
@@ -1097,9 +1111,10 @@ When a source's member list drops a member that another source keeps, because it
 
 When values from a source are recorded on a member directly and a complete list from the same source is recorded on its owner, that list should include the member, since a complete list covers every member.
 
-When an import no longer provides a record at all, choose between two things, as for attributes:
+When an import no longer provides a record at all, choose between three things, as for attributes:
 
 - **Retract what the source said:** `withdraw_source` destroys the source's attribute entries and withdraws every member it listed, so the next forge removes those members unless another source includes them. What its member lists said about members not yet recorded on them is dropped, and the next forge withdraws the source from every member another source keeps, as above.
+- **Stop using what the source said, and keep it:** `expire_data_entries` expires the source's member lists and its entries on the members they name, and removes no member (see [When the expired source listed members](#when-the-expired-source-listed-members)).
 - **Stop tracking what the source said:** destroying the source's entries leaves the association as it is. The members the source added stay, as attribute values stay when their entries are destroyed, and are treated from then on as rows no member list has named, which every member list leaves alone.
 
   ```ruby
