@@ -2450,6 +2450,19 @@ describe 'Association tracking capabilities' do
       expect(Marker.count).to eq(0)
     end
 
+    it 'expires the entries on every row with a listed key, without raising for duplicate keys as a forge does', capability: 'C280' do
+      place.record_data_entries({ place_categories: categories(cafe) }, high)
+      place.forge!
+      duplicate = PlaceCategory.create!(place: place, category: cafe)
+      duplicate.record_data_entries({ position: 3 }, high)
+      duplicate.save!
+
+      place.reload.expire_data_entries(high)
+      place.save!
+
+      expect(entries_of(duplicate, high).values).to be_present.and all(be_expired) # the second row with the café's key
+    end
+
     context 'when something else changes the expiry of an entry on a loaded member' do
       before do
         place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, low)

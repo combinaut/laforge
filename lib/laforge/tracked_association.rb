@@ -264,12 +264,15 @@ module LaForge
       end
     end
 
-    # Expires at `at` the source's entries on each member `list`, the source's member list, names, which are its own
-    # entries and those on its members down every level (see `Recording#expire_source_entries`). A new member is the one
-    # a forge built for it and the owner has not saved yet.
+    # Expires at `at` the source's entries on each member that `list`, the source's member list, names. That covers the
+    # source's entries on the member itself and on the member's own members, down every level (see
+    # `Recording#expire_source_entries`). For a new member, the member is the one a forge built for it and the owner has
+    # not saved yet. Every row with a listed key counts, so when several rows share a key, which a forge raises for, the
+    # source's entries on each are expired.
     def expire_listed_members(list, source_id, at)
-      keys = list.listed_keys(config).map { |member| config.key_of(member) }
-      keys.filter_map { |key| existing[key] || created[key] }.each { |member| member.laforge.expire_source_entries(source_id, nil, at) }
+      by_key = config.members_of(owner).group_by { |record| config.record_key(record) }
+      members = list.listed_keys(config).flat_map { |member| config.key_of(member).then { |key| by_key[key] || [created[key]].compact } }
+      members.each { |member| member.laforge.expire_source_entries(source_id, nil, at) }
     end
 
     # Returns the expiries in every one of the owner's member lists for the association, as
