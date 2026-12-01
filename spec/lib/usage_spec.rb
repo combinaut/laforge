@@ -75,8 +75,14 @@ describe 'Usage' do
       expect(phone_record.forge_attributes.slice(*phone_record.attribute_names)).not_to include('phone_number')
     end
 
-    it 'raises for an attribute the model cannot set' do
-      expect { record.record_data_entries({ nonexistent: 1 }, cadastre) }.to raise_error(LaForge::InvalidAttributeName)
+    it 'raises for an attribute the model cannot set, naming the call' do
+      expect { record.record_data_entries({ nonexistent: 1 }, cadastre) }
+        .to raise_error(LaForge::InvalidAttributeName, 'ActiveRecordMock#record_data_entries: ActiveRecordMock has no writer for nonexistent. Pass an attribute it has a writer for')
+    end
+
+    it 'raises for an association LaForge does not track, saying how to track it or save it outside LaForge' do
+      expect { record.record_data_entries({ data_sources: [] }, cadastre) }
+        .to raise_error(LaForge::InvalidAttributeName, 'ActiveRecordMock#record_data_entries: ActiveRecordMock#data_sources is an association LaForge does not track. Declare it with `laforged associations:`, or save it outside LaForge')
     end
   end
 
@@ -1731,21 +1737,26 @@ describe 'Usage' do
       end
     end
 
-    it 'raises for a name the model does not record, naming it, and expires nothing' do
+    it 'raises for a name the model does not record, naming the call and the option, and expires nothing' do
       expect { record.expire_data_entries(business_directory, attributes: %i[name phone]) }
-        .to raise_error(LaForge::InvalidAttributeName, /Cannot set phone on ActiveRecordMock; pass an attribute ActiveRecordMock has a writer for/)
+        .to raise_error(LaForge::InvalidAttributeName, 'ActiveRecordMock#expire_data_entries: ActiveRecordMock has no writer for phone. Pass an attribute it has a writer for')
       expect(record.data_entries.map(&:expires_at)).to all(be_nil)
     end
 
     it 'raises for an association LaForge does not track, saying how to track it' do
       expect { record.expire_data_entries(business_directory, attributes: :data_sources) }
-        .to raise_error(LaForge::InvalidAttributeName, /ActiveRecordMock#data_sources is an association LaForge does not track. Declare it with `laforged associations:`/)
+        .to raise_error(LaForge::InvalidAttributeName, /ActiveRecordMock#expire_data_entries: ActiveRecordMock#data_sources is an association LaForge does not track. Declare it with `laforged associations:`, or leave it out of attributes:/)
     end
 
     it 'raises an ArgumentError, which InvalidAttributeName is' do
       expect { record.expire_data_entries(business_directory, attributes: :phone) }.to raise_error(ArgumentError)
     end
 
+    it 'expires nothing for empty attributes, as removing and forging do' do
+      record.expire_data_entries(business_directory, attributes: [])
+
+      expect(record.data_entries.map(&:expires_at)).to all(be_nil)
+    end
   end
 
   # How LaForge tells whether two values of an attribute are the same, which `match_by:` can decide for an attribute
