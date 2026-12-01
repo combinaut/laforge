@@ -354,13 +354,10 @@ module LaForge
       filter_data_entries_in_memory(attributes: attribute_names, sources: source_id).reject(&:marked_for_destruction?)
     end
 
-    # Expires the entry at `at` (see `Expiring#expire`), and when that changes its expiry, drops the source it expired
-    # on, so the row does not name that source as what ended it. Returns whether it changed the expiry.
+    # Expires the entry at `at` (see `Expiring#expire`). When that changes its expiry, it drops the source the entry was
+    # waiting on, so the row does not name that source as what ended it.
     def expire_on_its_own(data_entry, at)
-      return false unless data_entry.expire(at)
-
-      data_entry.assign_attributes(expires_on_source_id: nil, expires_when: Expiring::CHANGES)
-      true
+      data_entry.assign_attributes(expires_on_source_id: nil, expires_when: Expiring::CHANGES) if data_entry.expire(at)
     end
 
     # Returns the names of the entries recording `attribute_name` writes, as strings: a belongs_to's reference columns,
