@@ -1742,6 +1742,10 @@ describe 'Usage' do
         .to raise_error(LaForge::InvalidAttributeName, /ActiveRecordMock#data_sources is an association LaForge does not track. Declare it with `laforged associations:`/)
     end
 
+    it 'raises an ArgumentError, which InvalidAttributeName is' do
+      expect { record.expire_data_entries(business_directory, attributes: :phone) }.to raise_error(ArgumentError)
+    end
+
   end
 
   # How LaForge tells whether two values of an attribute are the same, which `match_by:` can decide for an attribute
