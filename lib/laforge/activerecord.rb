@@ -181,7 +181,7 @@ module LaForge
     end
   end
 
-  class InvalidAttributeName < StandardError; end
+  class InvalidAttributeName < ArgumentError; end
   class InvalidValue < StandardError; end
   class DuplicateMemberKey < StandardError; end
 end

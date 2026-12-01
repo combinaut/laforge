@@ -1525,6 +1525,177 @@ describe 'Usage' do
     end
   end
 
+  # When the application decides a source no longer provides a record, but its entries should stay readable and come
+  # back into use when the source records again
+  describe "expiring a source's entries on a record" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    before do
+      record.record_data_entries({ name: 'From Cadastre', count: 5 }, cadastre)
+      record.record_data_entries({ name: 'From Business Directory', count: 7, active: false }, business_directory)
+      record.forge!
+    end
+
+    def entries_of(source) = record.data_entries.reload.with_source(source).index_by(&:attribute_name)
+
+    it 'expires every entry the source has on the record, keeps them, and falls back to the next source at the forge' do
+      record.forge! { record.expire_data_entries(business_directory) }
+
+      expect(record.reload).to have_attributes(name: 'From Cadastre', count: 5, active: false) # no other source has active, so it keeps its value
+      expect(entries_of(business_directory).values).to all(have_attributes(expired?: true, expires_on_source_id: nil, expires_when: 'changes'))
+      expect(entries_of(business_directory).transform_values(&:value)).to eq('name' => 'From Business Directory', 'count' => 7, 'active' => false)
+      expect(entries_of(cadastre).values).to all(have_attributes(expires_at: nil))
+    end
+
+    it 'expires only the attributes passed' do
+      record.forge! { record.expire_data_entries(business_directory, attributes: %i[name]) }
+
+      expect(record.reload).to have_attributes(name: 'From Cadastre', count: 7)
+      expect(entries_of(business_directory).transform_values(&:expired?)).to eq('name' => true, 'count' => false, 'active' => false)
+    end
+
+    it 'stamps the time of the call' do
+      record.expire_data_entries(business_directory)
+      record.save!
+
+      expect(entries_of(business_directory).values.map(&:expires_at)).to all(be_within(1.minute).of(Time.current)).and(satisfy { |times| times.uniq.size == 1 })
+    end
+
+    it 'writes nothing until the record is saved' do
+      record.expire_data_entries(business_directory)
+
+      expect(record.data_entries.with_source(business_directory).where.not(expires_at: nil)).not_to exist
+      record.save!
+      expect(record.data_entries.with_source(business_directory).where.not(expires_at: nil).count).to eq(3)
+    end
+
+    it 'keeps the expiry of an entry already expired, and moves a later one forward' do
+      earlier = 1.day.ago.change(usec: 0)
+      travel_to(2.days.ago) { record.record_data_entries({ name: 'Renamed' }, map_editor, expires_at: earlier) }
+      record.record_data_entries({ count: 1 }, map_editor, expires_at: 1.month.from_now)
+      record.save!
+
+      record.expire_data_entries(map_editor)
+      record.save!
+
+      expect(entries_of(map_editor)['name'].expires_at).to eq(earlier)
+      expect(entries_of(map_editor)['count'].expires_at).to be_within(1.minute).of(Time.current)
+    end
+
+    it 'publishes the expiry once, and nothing when called again' do
+      events = []
+      subscription = ActiveSupport::Notifications.subscribe(LaForge::DataEntry::CHANGED) { |*, payload| events << payload }
+      record.expire_data_entries(business_directory, attributes: :name)
+      record.save!
+      travel 1.minute do
+        record.expire_data_entries(business_directory, attributes: :name)
+        record.save!
+      end
+
+      expect(events.sole).to include(attribute_name: 'name', source_id: business_directory.id, value_was: 'From Business Directory', value: 'From Business Directory', expires_at: be_present)
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscription)
+    end
+
+    it 'clears the expiry when the source records the attribute again' do
+      record.forge! { record.expire_data_entries(business_directory) }
+      record.forge! { record.record_data_entries({ name: 'From Business Directory' }, business_directory) }
+
+      expect(record.reload).to have_attributes(name: 'From Business Directory', count: 5)
+      expect(entries_of(business_directory).transform_values(&:expired?)).to eq('name' => false, 'count' => true, 'active' => true)
+    end
+
+    it "does not fire a change's expiry on the source when the source comes back with the same value, and fires one on any value" do
+      record.record_data_entries({ name: 'Renamed until the directory changes' }, map_editor, expires_on: business_directory)
+      record.record_data_entries({ count: 99 }, map_editor, expires_on: business_directory, expires_when: :records)
+      record.forge!
+      record.forge! { record.expire_data_entries(business_directory) }
+
+      record.forge! { record.record_data_entries({ name: 'From Business Directory', count: 7 }, business_directory) }
+
+      expect(record.reload).to have_attributes(name: 'Renamed until the directory changes', count: 7)
+      expect(entries_of(map_editor).transform_values(&:expired?)).to eq('name' => false, 'count' => true)
+    end
+
+    it 'tells whether any other source still has unexpired entries on the record, once saved' do
+      record.forge! { record.expire_data_entries(business_directory) }
+      expect(record.data_entries.without_source(business_directory).unexpired).to exist
+
+      record.forge! { record.expire_data_entries(cadastre) }
+      expect(record.data_entries.without_source(business_directory).unexpired).not_to exist
+      expect(record.data_entries.without_source(business_directory)).to exist # the expired entries are kept
+    end
+
+    it 'leaves out entries marked for destruction, which the save destroys' do
+      record.remove_data_entries(attribute_names: :name, sources: business_directory)
+      record.expire_data_entries(business_directory)
+      record.save!
+
+      expect(entries_of(business_directory).transform_values(&:expired?)).to eq('count' => true, 'active' => true)
+    end
+
+    it 'drops the source an entry was waiting on when it expires the entry, and keeps the source of an expiry that has fired' do
+      record.record_data_entries({ name: 'Renamed until the cadastre changes' }, map_editor, expires_on: cadastre, expires_when: :records)
+      record.record_data_entries({ count: 2 }, map_editor, expires_on: business_directory)
+      record.forge!
+      record.forge! { record.record_data_entries({ count: 8 }, business_directory) } # fires the expiry of the map editor's count
+      fired = entries_of(map_editor)['count'].expires_at
+      events = []
+      subscription = ActiveSupport::Notifications.subscribe(LaForge::DataEntry::CHANGED) { |*, payload| events << payload }
+
+      record.expire_data_entries(map_editor)
+      record.save!
+
+      expect(entries_of(map_editor)['name']).to have_attributes(expired?: true, expires_on_source_id: nil, expires_when: 'changes')
+      expect(entries_of(map_editor)['count']).to have_attributes(expires_at: fired, expires_on_source_id: business_directory.id)
+      expect(events.sole).to include(attribute_name: 'name', expires_on_source_id: nil, expires_when: 'changes')
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscription)
+    end
+
+    context 'with an attribute group' do
+      let(:grouped) do
+        Class.new(ActiveRecordMock) do
+          def self.name = 'ActiveRecordMock'
+
+          laforged attribute_groups: { listing: %i[name count] }
+        end.find(record.id)
+      end
+
+      it "expires the source's whole group when one of its attributes is passed" do
+        grouped.record_data_entries({ name: 'Grouped Name', count: 3 }, map_editor)
+        grouped.forge! { grouped.expire_data_entries(map_editor, attributes: :count) }
+
+        expect(grouped.data_entries.reload.with_source(map_editor).map(&:expired?)).to eq([true, true])
+        expect(grouped.reload).to have_attributes(name: 'From Business Directory', count: 7)
+      end
+    end
+
+    context 'with a belongs_to' do
+      let(:parent) { ActiveRecordMock.create!(name: 'Parent') }
+
+      it 'expires its reference columns' do
+        record.record_data_entries({ subject: parent, name: 'Kept' }, map_editor)
+        record.expire_data_entries(map_editor, attributes: :subject)
+        record.save!
+
+        expect(entries_of(map_editor).transform_values(&:expired?)).to eq('subject_id' => true, 'subject_type' => true, 'name' => false)
+      end
+    end
+
+    it 'raises for a name the model does not record, naming it, and expires nothing' do
+      expect { record.expire_data_entries(business_directory, attributes: %i[name phone]) }
+        .to raise_error(LaForge::InvalidAttributeName, /Cannot set phone on ActiveRecordMock; pass an attribute ActiveRecordMock has a writer for/)
+      expect(record.data_entries.map(&:expires_at)).to all(be_nil)
+    end
+
+    it 'raises for an association LaForge does not track, saying how to track it' do
+      expect { record.expire_data_entries(business_directory, attributes: :data_sources) }
+        .to raise_error(LaForge::InvalidAttributeName, /ActiveRecordMock#data_sources is an association LaForge does not track. Declare it with `laforged associations:`/)
+    end
+
+  end
+
   # How LaForge tells whether two values of an attribute are the same, which `match_by:` can decide for an attribute
   describe 'matching values' do
     let(:place_model) do

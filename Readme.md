@@ -462,6 +462,13 @@ To stop applying what the source provided instead, remove its entries. Each attr
     place.forge! { place.remove_data_entries(attribute_names: %i[name phone_number], sources: business_directory) }
   ```
 
+To stop applying what the source provided and keep it readable, expire its entries. Forging leaves them out as it leaves out any expired entry (see [Expiring a change](#expiring-a-change)), and recording from the source again clears the expiry. An entry that has already expired keeps its time, so an import can expire the records missing from every run. The record's save writes the expiry, so expiring, forging and saving take one save.
+
+  ```ruby
+    place.forge! { place.expire_data_entries(business_directory) }                                       # everything the source has on the place, as of now
+    place.forge! { place.expire_data_entries(business_directory, attributes: %i[name phone_number]) }    # only these, and the rest of their groups
+  ```
+
 To save an explicit value instead, such as for a column that cannot be blank, remove the entries outside `forge!` and save the value. The entries are deleted on save without the attribute being forged.
 
   ```ruby
@@ -474,6 +481,12 @@ Whether another source still has entries on the record tells whether anything el
   ```ruby
     place.data_entries.with_source(business_directory).destroy_all
     place.archive! if place.data_entries.without_source([business_directory, geocoder]).empty?
+  ```
+
+When the source's entries were expired rather than destroyed, they are still there, so ask for the unexpired ones, once the record is saved.
+
+  ```ruby
+    place.data_entries.without_source([business_directory, geocoder]).unexpired.exists?
   ```
 
 ### Inspecting where values came from
