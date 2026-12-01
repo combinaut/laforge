@@ -2507,6 +2507,34 @@ describe 'Association tracking capabilities' do
       expect(entries_of(duplicate, high).values).to be_present.and all(be_expired) # the second row with the café's key
     end
 
+    it 'removes the members the expired member list included when the source is withdrawn with withdraw_source', capability: 'C308' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, high)
+      place.forge!
+      travel_to(1.day.from_now) { place.reload.forge! { place.expire_data_entries(high) } }
+
+      travel_to(2.days.from_now) do
+        place.reload.withdraw_source(high)
+        place.reload.forge!
+      end
+
+      expect(Tenant.count).to eq(0)
+    end
+
+    it "removes the members of a member's own expired member list when the source is withdrawn from the member", capability: 'C307' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', opening_hours: week('08:00', days: 1..2))] }, low)
+      place.forge!
+      place.reload.forge! { place.record_data_entries({ tenants: { include: [tenant('T-1', name: 'Corner Café')] } }, high, mode: :partial) }
+      travel_to(1.day.from_now) { place.reload.forge! { place.expire_data_entries(low) } }
+
+      travel_to(2.days.from_now) do
+        place.reload.withdraw_source(low)
+        place.reload.forge!
+      end
+
+      expect(Tenant.pluck(:name)).to eq(['Corner Café']) # high still includes it
+      expect(OpeningHour.count).to eq(0)
+    end
+
     context 'when something else changes the expiry of an entry on a loaded member' do
       before do
         place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, low)

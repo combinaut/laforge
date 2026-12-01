@@ -91,7 +91,7 @@ module LaForge
       record.transaction do
         filter_data_entries_in_memory(sources: source).each do |data_entry|
           if (config = associations[data_entry.attribute_name])
-            data_entry.value = MemberList.new(data_entry.value).withdrawing_all(config)
+            withdraw_all(data_entry, config)
             data_entry.save! if data_entry.persisted?
           else
             record.data_entries.destroy(data_entry)
@@ -214,7 +214,7 @@ module LaForge
       entries = source_entries(source_id)
       entries.each do |data_entry|
         if (config = associations[data_entry.attribute_name])
-          data_entry.value = MemberList.new(data_entry.value).withdrawing_all(config)
+          withdraw_all(data_entry, config)
         else
           record.data_entries.target.delete(data_entry)
           owner.laforge.pending_writes.delete_entry(data_entry) if data_entry.persisted?
@@ -353,6 +353,13 @@ module LaForge
     # destruction
     def source_entries(source_id, attribute_names = nil)
       filter_data_entries_in_memory(attributes: attribute_names, sources: source_id).reject(&:marked_for_destruction?)
+    end
+
+    # Has the member list in `data_entry`, the entry of the tracked association `config`, withdraw every member it named,
+    # and clears the entry's expiry, so the next forge reads the withdrawals even when the member list had expired
+    def withdraw_all(data_entry, config)
+      data_entry.value = MemberList.new(data_entry.value).withdrawing_all(config)
+      data_entry.assign_attributes(Expiring::NONE)
     end
 
     # Expires the entry at `at` (see `Expiring#expire`). When that changes its expiry, it drops the source the entry was
