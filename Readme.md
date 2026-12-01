@@ -1204,6 +1204,7 @@ The withdrawn keys exist because LaForge leaves alone rows that no member list h
     place.member_sources(:tenants, id: 7)
     # => { membership: map_editor, listed_by: [map_editor, business_directory], excluded_by: [],
     #      attributes: { 'name' => business_directory } }
+    place.unlisted_members(:tenants)     # => the saved tenants no member list that counts includes
     place.forge_diff['tenants']          # => { added: [...], removed: [...], changed: [...] }, and skipped: when any would be; a new member is added as its attributes
   ```
 
@@ -1213,6 +1214,13 @@ A member's own `data_source_keys` and `data_source?` count only the sources with
     tenant.withdraw_source(business_registry)
     listed_by = place.member_sources(:tenants, id: tenant.id)[:listed_by] - [business_registry]
     tenant.archive! if listed_by.empty? && tenant.data_entries.without_source(business_registry).empty?
+  ```
+
+A forge leaves alone the members no member list that counts includes. They are rows no member list has named, and members only an expired member list or an inactive source's member list included. `unlisted_members` returns them, and deletes nothing, so the importer decides what to do with them after its run, such as archiving them.
+
+  ```ruby
+    place.forge!
+    place.unlisted_members(:tenants).each(&:archive!)
   ```
 
 `spec/lib/association_importer_scenarios_spec.rb` walks through these cases over several import runs, and `spec/lib/association_capabilities_spec.rb` covers each capability.

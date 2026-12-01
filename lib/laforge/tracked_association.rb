@@ -98,7 +98,7 @@ module LaForge
 
         sources.to_h do |source|
           listed = listed_members(config, member_lists[source], rows, member_entries, source)
-          [source, listed + unlisted_members(config, listed, rows, member_entries, source)]
+          [source, listed + members_with_entries_only(config, listed, rows, member_entries, source)]
         end
       end
 
@@ -111,7 +111,7 @@ module LaForge
       end
 
       # Returns the member hash of each of `rows` that `listed` leaves out and the source has entries on
-      def unlisted_members(config, listed, rows, member_entries, source)
+      def members_with_entries_only(config, listed, rows, member_entries, source)
         rows.values.reject { |record| listed.any? { |member| config.key_of(member) == config.record_key(record) } }
             .select { |record| (member_entries[record.id] || []).any? { |entry| entry.source == source } }
             .map { |record| with_member_attributes(config, config.key_hash(record), record, member_entries, source, []) }
@@ -414,6 +414,15 @@ module LaForge
         excluded_by: member_lists.select { |_, list| list.partial? && list.decision(config, key) == :exclude }.map { |entry, _| entry.source },
         attributes: record ? record.laforge.resolve_entries(candidates).transform_values { |deciding, _| deciding.source } : {}
       }
+    end
+
+    # Returns the owner's saved members that no member list a forge reads includes (see `Inspection#unlisted_members`).
+    # Reads the loaded member lists and loads the association, so it makes no query per member.
+    def unlisted_members
+      config.members_of(owner).select(&:persisted?).reject do |member|
+        key = config.record_key(member)
+        member_lists.any? { |_, list| list.decision(config, key) == :include }
+      end
     end
 
     private

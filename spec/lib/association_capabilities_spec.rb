@@ -2535,6 +2535,36 @@ describe 'Association tracking capabilities' do
       expect(OpeningHour.count).to eq(0)
     end
 
+    context "when the source's member list left a member out just before the expiry" do
+      before do
+        place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books')] }, high)
+        place.forge!
+        place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, high) # leaves out Harbor Books
+      end
+
+      it 'removes the member when a forge ran between that recording and the expiry', capability: 'C285' do
+        place.forge
+        place.expire_data_entries(high)
+        place.forge
+        place.save!
+
+        expect(Tenant.pluck(:name)).to eq(['Corner Café'])
+      end
+
+      it 'keeps the member when no forge ran in between, and once the member list is recorded again', capability: 'C286' do
+        place.expire_data_entries(high)
+        place.forge
+        place.save!
+        travel(1.hour) { place.reload.forge! }
+        expect(Tenant.pluck(:name)).to contain_exactly('Corner Café', 'Harbor Books')
+
+        travel(2.hours) { place.reload.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, high) } }
+
+        expect(Tenant.pluck(:name)).to contain_exactly('Corner Café', 'Harbor Books')
+        expect(place.reload.unlisted_members(:tenants).map(&:name)).to eq(['Harbor Books'])
+      end
+    end
+
     context 'when something else changes the expiry of an entry on a loaded member' do
       before do
         place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, low)
@@ -3485,6 +3515,33 @@ describe 'Association tracking capabilities' do
       expect(provenance[:membership]).to eq(high)
       expect(provenance[:listed_by]).to contain_exactly(low, high)
       expect(provenance[:attributes]).to eq('active' => low, 'external_id' => high)
+    end
+
+    it 'returns the saved members no member list that counts includes, and deletes none of them', capability: 'C311' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books')] }, high)
+      place.forge!
+      place.reload.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, low, mode: :partial) }
+      kiosk = Tenant.create!(occupiable: place, name: 'Kiosk') # no member list names it
+      expect(place.reload.unlisted_members(:tenants)).to eq([kiosk])
+
+      place.reload.forge! { place.expire_data_entries(high) }
+      expect(place.reload.unlisted_members(:tenants).map(&:name)).to contain_exactly('Harbor Books', 'Kiosk')
+
+      place.reload.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, high) } # replaces the expired member list
+      expect(place.reload.unlisted_members(:tenants).map(&:name)).to contain_exactly('Harbor Books', 'Kiosk')
+      expect(Tenant.count).to eq(3)
+    end
+
+    it "returns a has_one's member only an inactive source's member list includes, and loads each association once", capability: 'C312' do
+      place.record_data_entries({ marker: { label: 'Harbor' } }, high)
+      place.forge!
+      expect(place.reload.unlisted_members(:marker)).to be_empty
+
+      high.update!(active: false)
+      place.reload.data_entries.load
+      queries = count_queries { expect(place.unlisted_members(:marker)).to eq([Marker.sole]) }
+
+      expect(queries).to be <= 3 # the marker, the inactive sources and the precedence rules, none per member
     end
 
     it 'shows added, removed and changed members in forge_diff without writing', capability: 'C34' do
