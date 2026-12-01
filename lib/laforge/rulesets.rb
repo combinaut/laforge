@@ -67,14 +67,33 @@ module LaForge
     end
 
     # @api private
-    # Gives the source a global rule one below the lowest in each ruleset in use that has none for it, so every
-    # ruleset's global order includes every source, as the base one does. A ruleset with a global rule for the source is
-    # left alone.
+    # Gives a new source its global precedence in each ruleset in use, so a source ranked in the base rules is ranked in
+    # every ruleset. A source without a global precedence gets none in a ruleset either. Raises when another source holds
+    # the precedence in one of them, which `DataSource` also validates, for a source saved without validation.
     def place_in_rulesets(source)
-      unplaced = rulesets - PrecedenceRule.global.in_ruleset(rulesets).where(source_id: source.id).pluck(:ruleset)
-      lowest = PrecedenceRule.global.in_ruleset(unplaced).group(:ruleset).minimum(:precedence)
-      unplaced.each { |ruleset| PrecedenceRule.create!(source_id: source.id, ruleset: ruleset, precedence: lowest.fetch(ruleset, 1) - 1) }
-      PrecedenceCache.clear if unplaced.any?
+      return if source.precedence.nil?
+
+      in_use = rulesets
+      taken = precedence_taken_in_rulesets(source.precedence, in_use)
+      raise ArgumentError, "Precedence #{taken}" if taken
+
+      in_use.each { |ruleset| PrecedenceRule.create!(source_id: source.id, ruleset: ruleset, precedence: source.precedence) }
+      PrecedenceCache.clear if in_use.any?
+    end
+
+    # @api private
+    # Returns why a new source can't take the precedence, naming each of the rulesets where another source holds it and
+    # a precedence free in the base rules and every ruleset, or nil when none of them has it taken
+    def precedence_taken_in_rulesets(precedence, rulesets = self.rulesets)
+      held = PrecedenceRule.global.in_ruleset(rulesets).where(precedence: precedence).includes(:source).order(:ruleset).to_a
+      return if held.empty?
+
+      holders = held.map { |rule| "#{rule.source.key.inspect} in ruleset #{rule.ruleset.inspect}" }.to_sentence
+      lowest, highest = PrecedenceRule.global.unscope(where: :ruleset).pick(Arel.sql('MIN(precedence)'), Arel.sql('MAX(precedence)'))
+      example = held.first
+      "#{precedence} is held by #{holders}, and a new source takes the precedence it is given in every ruleset. " \
+        "Pass a precedence that is free everywhere, such as #{lowest - 1} or #{highest + 1}, or first move #{held.one? ? 'that source' : 'those sources'}, " \
+        "as with LaForge.update_source_precedence(#{example.source.key.inspect}, ..., ruleset: #{example.ruleset.inspect}), or reorder with LaForge.update_precedence_order(..., ruleset:)"
     end
 
     # @api private

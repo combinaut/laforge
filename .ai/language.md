@@ -18,6 +18,7 @@ How LaForge's README, code comments, spec descriptions, error messages, commit m
 | **level** | One attribute of one record, a whole record, one attribute of a model, a whole model, or global. `precedence_order` names them `:record_attribute`, `:record`, `:model_attribute`, `:model` and `:global`, after the call that sets each. | scope, tier |
 | **precedence order** | The sources in order at one level. | ranking, priority list |
 | **ruleset**, **base rules** | Defined, with the rest of the ruleset vocabulary, in the comment on `class << self` in `lib/laforge/rulesets.rb`. | profile, domain |
+| **key** of a source | The identifier a source is looked up by, such as `cadastre`. It stays the same, so it is never a label. Where a member's key is in the same sentence, say **member key** for the member's. | name, label, slug |
 | **inactive source** | A source whose entries are kept but left out of forging. | disabled, paused |
 | **matcher** | Takes the things to compare and does the comparison itself, as `tombstone_matcher:` does with a member and the tombstones, and `ValueMatcher#matches?(a, b)` does with two values. | comparator |
 | **match_by**, **match value** | `match_by:` takes one value and returns its match value, and LaForge does the comparison. Two values match when their match values are equal. | matcher, normalizer, key |

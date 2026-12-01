@@ -8,7 +8,7 @@ describe 'Rulesets' do
     AssociationCapabilities.setup!
     AssociationCapabilities.reset!
     LaForge::PrecedenceRule.where.not(ruleset: LaForge::PrecedenceRule::BASE).delete_all
-    LaForge::DataSource.where(name: ['Cadastre', 'Business Directory', 'Business Registry', 'Map Editor']).delete_all
+    LaForge::DataSource.where(key: ['cadastre', 'business_directory', 'business_registry', 'map_editor', 'geocoder']).delete_all
   end
 
   around do |example|
@@ -18,14 +18,14 @@ describe 'Rulesets' do
   end
 
   after do
-    LaForge::DataSource.where(name: ['Cadastre', 'Business Directory', 'Business Registry', 'Map Editor']).delete_all # their rules go with them
+    LaForge::DataSource.where(key: ['cadastre', 'business_directory', 'business_registry', 'map_editor', 'geocoder']).delete_all # their rules go with them
     LaForge::PrecedenceRule.where.not(ruleset: LaForge::PrecedenceRule::BASE).delete_all
   end
 
-  let!(:business_registry) { LaForge::DataSource.create!(name: 'Business Registry', precedence: 41) }
-  let!(:cadastre) { LaForge::DataSource.create!(name: 'Cadastre', precedence: 42) }
-  let!(:business_directory) { LaForge::DataSource.create!(name: 'Business Directory', precedence: 43) }
-  let!(:map_editor) { LaForge::DataSource.create!(name: 'Map Editor', precedence: 44) }
+  let!(:business_registry) { LaForge::DataSource.create!(key: 'business_registry', precedence: 41) }
+  let!(:cadastre) { LaForge::DataSource.create!(key: 'cadastre', precedence: 42) }
+  let!(:business_directory) { LaForge::DataSource.create!(key: 'business_directory', precedence: 43) }
+  let!(:map_editor) { LaForge::DataSource.create!(key: 'map_editor', precedence: 44) }
 
   let(:north_place) { Place.create!(name: 'Harbor Building', region: 'north') }
   let(:south_place) { Place.create!(name: 'Harbor Building', region: 'south') }
@@ -313,21 +313,74 @@ describe 'Rulesets' do
       .to raise_error(ArgumentError, /a source keeps a global precedence in ruleset "north".*LaForge.update_precedence_order\(..., ruleset:\); LaForge.reset_ruleset drops a whole ruleset/)
   end
 
-  it "places a source created later at the bottom of each ruleset's global order, and deletes its rules there when destroyed" do
-    LaForge.update_precedence_order([cadastre], ruleset: 'north')
+  it 'gives a source created later the precedence it is given in each ruleset, and deletes its rules there when destroyed' do
+    LaForge.ruleset_selector = :region
+    LaForge.update_source_precedence(map_editor, -1, ruleset: 'north') # ranked low in north
     LaForge.fork_ruleset('south')
     business_registry.destroy!
     expect(LaForge::PrecedenceRule.where(source_id: business_registry.id)).to be_empty # in every ruleset
 
-    lowest = %w[north south].map { |ruleset| LaForge::PrecedenceRule.global.in_ruleset(ruleset).minimum(:precedence) }
-    registry = LaForge::DataSource.create!(name: 'Business Registry', precedence: 41)
-    placed = -> { %w[north south].map { |ruleset| LaForge::PrecedenceRule.global.in_ruleset(ruleset).find_by!(source: registry).precedence } }
-    expect(placed.call).to eq(lowest.map { |precedence| precedence - 1 })
-    expect(registry.reload.precedence).to eq(41) # the base rules are as given
+    registry = LaForge::DataSource.create!(key: 'business_registry', precedence: 0)
+    placed = -> { ['', 'north', 'south'].map { |ruleset| LaForge::PrecedenceRule.global.in_ruleset(ruleset).find_by!(source: registry).precedence } }
+    expect(placed.call).to eq([0, 0, 0])
+    registry.update!(precedence: 41) # the base rules only
+    expect(placed.call).to eq([41, 0, 0])
+    north_order = north_place.reload.precedence_order(attribute: :name).map { |item| item[:source] }
+    expect(north_order.index(registry)).to be < north_order.index(map_editor) # as its precedence of 0 says
+  end
 
-    LaForge.update_source_precedence(registry, 100, ruleset: 'north')
-    LaForge.place_in_rulesets(registry)
-    expect(placed.call).to eq([100, lowest.last - 1]) # a ruleset that has placed it is left alone
+  it 'copies the precedence as a number into a ruleset that update_precedence_order renumbered, where it can rank differently' do
+    LaForge.update_precedence_order([cadastre], ruleset: 'north') # renumbers north from the number of sources down to 1
+    geocoder = LaForge::DataSource.create!(key: 'geocoder', precedence: LaForge::PrecedenceRule.global.in_ruleset('north').maximum(:precedence) + 1)
+    expect(geocoder.precedence).to be < map_editor.precedence # below the four sources in the base rules
+    expect(LaForge::PrecedenceRule.global.in_ruleset('north').order(precedence: :desc).first.source).to eq(geocoder) # above every source in north
+  ensure
+    LaForge::DataSource.where(key: 'geocoder').delete_all
+  end
+
+  it "leaves the rulesets alone when an existing source's base precedence changes, even to a number another source holds in a ruleset" do
+    LaForge.update_source_precedence(map_editor, -1, ruleset: 'north')
+    cadastre.update!(precedence: -1)
+    expect(LaForge::PrecedenceRule.global.where(source: cadastre).pluck(:precedence)).to eq([-1])
+    expect(LaForge::PrecedenceRule.global.in_ruleset('north').where(source: cadastre).pluck(:precedence)).to eq([42])
+  end
+
+  it "fails to create a source whose precedence another source holds in a ruleset, naming the ruleset, the source and how to fix it" do
+    LaForge.update_source_precedence(map_editor, -1, ruleset: 'north')
+    LaForge.update_source_precedence(cadastre, -1, ruleset: 'south')
+
+    lowest, highest = LaForge::PrecedenceRule.global.unscope(where: :ruleset).pick(Arel.sql('MIN(precedence)'), Arel.sql('MAX(precedence)'))
+    message = 'Precedence -1 is held by "map_editor" in ruleset "north" and "cadastre" in ruleset "south", and a new source takes the precedence it is given in every ruleset. ' \
+              "Pass a precedence that is free everywhere, such as #{lowest - 1} or #{highest + 1}, or first move those sources, " \
+              'as with LaForge.update_source_precedence("map_editor", ..., ruleset: "north"), or reorder with LaForge.update_precedence_order(..., ruleset:)'
+    expect { LaForge::DataSource.create!(key: 'geocoder', precedence: -1) }.to raise_error(ActiveRecord::RecordInvalid, "Validation failed: #{message}")
+    expect(LaForge::DataSource.exists?(key: 'geocoder')).to be(false)
+    expect(LaForge::DataSource.create(key: 'geocoder', precedence: -1).errors.full_messages_for(:precedence)).to eq([message])
+    expect(LaForge::DataSource.new(key: 'geocoder', precedence: -1).tap { |source| source.valid?(:import) }.errors.full_messages_for(:precedence)).to eq([message]) # in a custom validation context too
+    expect(LaForge::DataSource.create(key: 'geocoder', precedence: 42).errors[:precedence]).to include('has already been taken', a_string_starting_with('42 is held by "cadastre" in ruleset "north"'))
+
+    geocoder = LaForge::DataSource.create!(key: 'geocoder', precedence: -2)
+    expect(LaForge::PrecedenceRule.where(source: geocoder).pluck(:ruleset, :precedence)).to contain_exactly(['', -2], ['north', -2], ['south', -2])
+  ensure
+    LaForge::DataSource.where(key: 'geocoder').delete_all
+  end
+
+  it 'writes nothing for a source saved without validation whose precedence another source holds in a ruleset' do
+    LaForge.update_source_precedence(map_editor, -1, ruleset: 'north')
+    geocoder = LaForge::DataSource.new(key: 'geocoder', precedence: -1)
+    expect { geocoder.save(validate: false) }.to raise_error(ArgumentError, /\APrecedence -1 is held by "map_editor" in ruleset "north", .* first move that source, as with LaForge.update_source_precedence\("map_editor", \.\.\., ruleset: "north"\)/)
+    expect(LaForge::DataSource.exists?(key: 'geocoder')).to be(false)
+    expect(LaForge::PrecedenceRule.where(precedence: -1).pluck(:source_id)).to eq([map_editor.id])
+  ensure
+    LaForge::DataSource.where(key: 'geocoder').delete_all
+  end
+
+  it 'gives a source saved without a global precedence none in a ruleset either' do
+    LaForge.fork_ruleset('north')
+    unranked = LaForge::DataSource.new(key: 'geocoder').tap { |source| source.save!(validate: false) }
+    expect(LaForge::PrecedenceRule.where(source: unranked)).to be_empty
+  ensure
+    LaForge::DataSource.where(key: 'geocoder').delete_all
   end
 
   it 'forgets a fork or a reset that rolls back, inside one precedence cache block' do
@@ -374,11 +427,10 @@ describe 'Rulesets' do
     expect(LaForge::PrecedenceRule.where(ruleset: 'north').pluck(:ruleset).uniq).to eq(['north'])
     expect([forged_name(north_place), forged_name(upper_place)]).to eq(['From Cadastre', 'From Map Editor'])
 
-    lowest = %w[North north].map { |ruleset| LaForge::PrecedenceRule.global.in_ruleset(ruleset).minimum(:precedence) }
-    archive = LaForge::DataSource.create!(name: 'Map Archive', precedence: LaForge::DataSource.maximum_precedence + 1)
-    expect(%w[North north].map { |ruleset| LaForge::PrecedenceRule.global.in_ruleset(ruleset).find_by!(source: archive).precedence }).to eq(lowest.map { |precedence| precedence - 1 })
+    archive = LaForge::DataSource.create!(key: 'map_archive', precedence: LaForge::DataSource.maximum_precedence + 1)
+    expect(%w[North north].map { |ruleset| LaForge::PrecedenceRule.global.in_ruleset(ruleset).find_by!(source: archive).precedence }).to eq([archive.precedence] * 2)
   ensure
-    LaForge::DataSource.where(name: 'Map Archive').delete_all
+    LaForge::DataSource.where(key: 'map_archive').delete_all
   end
 
   it 'adds the ruleset column and indexes with the generated migration, and takes them away again' do
