@@ -625,7 +625,7 @@ module LaForge
       included.filter_map do |member|
         key = config.key_of(member)
         items = pending.fetch(key, [])
-        record = existing.delete(key)&.then { |kept| keep(kept) } || created[key] || add(member, described: items.any?)
+        record = existing.delete(key)&.then { |kept| keep(kept, key) } || created[key] || add(member, described: items.any?)
         next unless record
 
         recorded_on << record if record.laforge.replay_pending(items).any?
@@ -633,20 +633,25 @@ module LaForge
       end
     end
 
-    # Cancels an earlier forge's removal of `record`, and puts it back in the association when that forge took it out
-    # unsaved (see `remove_unclaimed`)
-    def keep(record)
-      owner.laforge.pending_writes.cancel_removal(config, record)
-      association.target << record if config.collection? && record.new_record? && association.target.none? { |member| member.equal?(record) }
+    # Cancels an earlier forge's removal of `record`, the member with `key`. When that forge took out a member a forge
+    # built (see `remove_unclaimed`), it goes back in the association and in `created`, so a later forge drops it again
+    # when membership no longer includes it.
+    def keep(record, key)
+      canceled = owner.laforge.pending_writes.cancel_removal(config, record)
+      return record unless canceled && record.new_record?
+
+      created[key] = record
+      association.target << record if config.collection? && association.target.none? { |member| member.equal?(record) }
       record
     end
 
-    # Returns a member built for an included `member` that does not exist, or nil when it is skipped. A new member is
-    # kept in `created` by its placeholder key, so a later forge before the save finds it. A member named by an id that
-    # is not one of the owner's is skipped with a warning, since LaForge does not create a record with a given id. A
-    # member named by a tombstone's key is skipped when `described` is false, since the key alone says nothing about the
-    # member. A member list can go on naming the key after the tombstone's exclusion stops counting. It is built when a
-    # source next lists it with its attributes. Any other is built by `build`, which can skip it too.
+    # Returns a member built for an included `member` that does not exist, or nil when it is skipped. Each member built
+    # is kept in `created` by its key, so a later forge before the save finds it, or drops it when membership no longer
+    # includes it. A member named by an id that is not one of the owner's is skipped with a warning, since LaForge does
+    # not create a record with a given id. A member named by a tombstone's key is skipped when `described` is false,
+    # since the key alone says nothing about the member. A member list can go on naming the key after the tombstone's
+    # exclusion stops counting. It is built when a source next lists it with its attributes. Any other is built by
+    # `build`, which can skip it too.
     def add(member, described:)
       return if config.tombstone?(member) && !described
 
@@ -657,7 +662,7 @@ module LaForge
       end
 
       record = build(member, described: described)
-      created[config.key_of(member)] = record if record && config.unsaved?(member)
+      created[config.key_of(member)] = record if record
       record
     end
 
@@ -906,7 +911,7 @@ module LaForge
       @existing ||= config.identified_members_of(owner)
     end
 
-    # Returns the new members forges built and the owner has not saved yet, by placeholder key
+    # Returns the members forges built and the owner has not saved yet, by key
     def created
       @created ||= owner.laforge.pending_writes.created_members(config)
     end

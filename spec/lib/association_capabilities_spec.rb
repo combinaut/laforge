@@ -2393,6 +2393,62 @@ describe 'Association tracking capabilities' do
       expect(entries_of(place, high)['tenants'].value).to eq([{ 'id' => Tenant.sole.id }])
     end
 
+    it 'does not create the member of a has_one with no key that a forge built once a later forge finds no member list including it', capability: 'C277' do
+      place.record_data_entries({ marker: { label: 'Harbor' } }, high)
+      place.forge
+      expect(place.marker).to have_attributes(label: 'Harbor', new_record?: true)
+
+      place.expire_data_entries(high)
+      place.forge
+      expect(place.marker).to be_nil
+      place.save!
+
+      expect(Marker.count).to eq(0)
+    end
+
+    it 'does not create a member keyed by its columns that a forge built once a later forge finds no member list including it', capability: 'C296' do
+      place.record_data_entries({ place_categories: categories(cafe) }, high)
+      place.forge
+
+      place.expire_data_entries(high)
+      place.forge
+      place.save!
+
+      expect(PlaceCategory.count).to eq(0)
+    end
+
+    it 'does not create a member keyed by its columns that a forge built, dropped and included again, once a later forge finds no member list including it', capability: 'C309' do
+      place.record_data_entries({ place_categories: categories(cafe) }, high)
+      place.forge
+      place.record_data_entries({ place_categories: [] }, high)
+      place.forge
+      place.record_data_entries({ place_categories: categories(cafe) }, high)
+      place.forge
+      expect(place.place_categories.size).to eq(1)
+
+      place.expire_data_entries(high)
+      place.forge
+      place.save!
+
+      expect(PlaceCategory.count).to eq(0)
+    end
+
+    it 'does not create the member of a has_one with no key that a forge built, dropped and built again, once a later forge finds no member list including it', capability: 'C310' do
+      place.record_data_entries({ marker: { label: 'Harbor' } }, high)
+      place.forge
+      place.record_data_entries({ marker: nil }, high)
+      place.forge
+      place.record_data_entries({ marker: { label: 'Harbor' } }, high)
+      place.forge
+      expect(place.marker).to have_attributes(label: 'Harbor', new_record?: true)
+
+      place.expire_data_entries(high)
+      place.forge
+      place.save!
+
+      expect(Marker.count).to eq(0)
+    end
+
     it 'leaves the expired member list out of member_sources, and keeps its members in source_values', capability: 'C267' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High')] }, high)
       place.forge!
