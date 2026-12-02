@@ -1580,7 +1580,7 @@ describe 'Usage' do
   end
 
   # When the application decides a source no longer provides a record, but its entries should stay readable and come
-  # back into use when the source records again
+  # back into use when values from the source are recorded again
   describe "expiring a source's entries on a record" do
     include ActiveSupport::Testing::TimeHelpers
 
@@ -1651,7 +1651,7 @@ describe 'Usage' do
       ActiveSupport::Notifications.unsubscribe(subscription)
     end
 
-    it 'clears the expiry when the source records the attribute again' do
+    it 'clears the expiry when the attribute is recorded from the source again' do
       record.forge! { record.expire_data_entries(business_directory) }
       record.forge! { record.record_data_entries({ name: 'From Business Directory' }, business_directory) }
 
@@ -1735,6 +1735,27 @@ describe 'Usage' do
 
         expect(entries_of(map_editor).transform_values(&:expired?)).to eq('subject_id' => true, 'subject_type' => true, 'name' => false)
       end
+    end
+
+    it 'expires the entries of a record not saved yet, which its first save writes' do
+      place = ActiveRecordMock.new(name: 'Unsaved')
+      place.record_data_entries({ name: 'From Cadastre' }, cadastre)
+      place.record_data_entries({ name: 'From Business Directory' }, business_directory)
+
+      place.forge! { place.expire_data_entries(business_directory) }
+
+      expect(place.reload.name).to eq('From Cadastre')
+      expect(place.data_entries.with_source(business_directory).sole).to be_expired
+    end
+
+    it "expires an inactive source's entries, so they stay out of forging once it is active again" do
+      business_directory.update!(active: false)
+      record.forge! { record.expire_data_entries(business_directory) }
+      business_directory.update!(active: true)
+
+      record.forge!
+
+      expect(record.reload).to have_attributes(name: 'From Cadastre', count: 5)
     end
 
     it 'raises for a name the model does not record, naming the call and the option, and expires nothing' do

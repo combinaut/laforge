@@ -362,7 +362,7 @@ describe 'Association tracking capabilities' do
     it 'applies edits to only the members they name, at every nested level, keeping the rest of the member list', capability: 'C87' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', opening_hours: week('08:00', days: [1, 2]))] }, low)
       place.forge!
-      corner_cafe = place.tenants.to_a.sole # the loaded member
+      corner_cafe = place.tenants.sole
 
       place.record_data_entries({ tenants: { include: [{ id: corner_cafe.id, opening_hours: { include: [{ day: 3, opens_at: '10:00' }], exclude: [{ day: 2 }] } }] } }, top, mode: :edit)
       place.record_data_entries({ tenants: [{ id: corner_cafe.id, unit: '9Z' }, { name: 'Harbor Books' }] }, top, mode: :edit) # a second edit before forging
@@ -478,7 +478,7 @@ describe 'Association tracking capabilities' do
     it "withdraws a source from a member its complete list leaves out while another source includes it, including the member's own member lists", capability: 'C85' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', unit: '1A', opening_hours: week('08:00', days: [1]))] }, low)
       place.forge!
-      corner_cafe = place.tenants.to_a.sole # the loaded member
+      corner_cafe = place.tenants.sole
       place.record_data_entries({ tenants: { include: [{ id: corner_cafe.id, name: 'Corner Café' }] } }, top, mode: :edit)
       place.forge!
 
@@ -495,7 +495,7 @@ describe 'Association tracking capabilities' do
     it 'withdraws a source from the members it listed when it is withdrawn from the owner, and destroys its member lists the forge empties', capability: 'C86' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', unit: '1A')] }, low)
       place.forge!
-      corner_cafe = place.tenants.to_a.sole # the loaded member
+      corner_cafe = place.tenants.sole
       place.record_data_entries({ tenants: { include: [{ id: corner_cafe.id, name: 'Corner Café' }] } }, top, mode: :edit)
       place.forge!
 
@@ -566,7 +566,7 @@ describe 'Association tracking capabilities' do
     it 'gives a precedence passed with a list to everything the payload says, and only membership to members passed as records', capability: 'C61' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'From Low')] }, low)
       place.forge!
-      corner_cafe = place.tenants.to_a.sole # the loaded member
+      corner_cafe = place.tenants.sole
       place.record_data_entries({ tenants: [tenant('T-1', name: 'From Low', opening_hours: week('08:00', days: [1])), tenant('T-2', name: 'Only Low')] }, low, precedence: 50)
       place.record_data_entries({ tenants: [tenant('T-1', name: 'From High', opening_hours: week('09:00', days: [1]))] }, high)
       place.forge!
@@ -2213,7 +2213,7 @@ describe 'Association tracking capabilities' do
       expect(entries_of(corner_cafe.opening_hours.sole, high).values).to all(be_expired)
     end
 
-    it 'clears the expiry on the member entries the source records when it lists the members again', capability: 'C264' do
+    it "clears the expiry on the member entries that recording the source's member list again writes", capability: 'C264' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Shared High', unit: '1A')] }, high)
       place.forge!
       place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Shared Low')] }, low)
@@ -2275,7 +2275,7 @@ describe 'Association tracking capabilities' do
       expect(events).to be_empty
     end
 
-    it 'forges the members when no member list counts any more, as when another source recorded on a member directly', capability: 'C270' do
+    it 'forges the members when no member list counts, so a value recorded from another source directly on a member takes over', capability: 'C270' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'From High')] }, high)
       place.forge!
       corner_cafe = Tenant.sole
@@ -2416,6 +2416,19 @@ describe 'Association tracking capabilities' do
       place.save!
 
       expect(PlaceCategory.count).to eq(0)
+    end
+
+    it 'leaves a member list marked for destruction out, and does not reach the members it named', capability: 'C278' do
+      place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, high)
+      place.forge!
+      place.reload
+
+      place.remove_data_entries(attribute_names: :tenants, sources: high)
+      place.expire_data_entries(high)
+      place.save!
+
+      expect(entries_of(place, high)).not_to have_key('tenants')
+      expect(entries_of(Tenant.sole, high).values).to all(have_attributes(expires_at: nil))
     end
 
     it 'does not create a member keyed by its columns that a forge built, dropped and included again, once a later forge finds no member list including it', capability: 'C309' do
