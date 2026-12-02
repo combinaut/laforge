@@ -89,19 +89,24 @@ describe 'Writers that raise during a forge' do
     expect(landmark.reload.count).to be_nil
   end
 
-  it 'raises the same error from `forge_diff(through_setters: true)`, and leaves the record as it was' do
-    record.record_data_entries({ count: -1, active: false }, cadastre)
-    record.record_data_entries({ name: '' }, business_directory)
+  context 'outside a transaction' do
+    # forge_diff rolls back a transaction of its own, which the test transaction would make a savepoint
+    self.use_transactional_tests = false
 
-    error = raised { record.forge_diff(through_setters: true) }
+    it 'raises the same error from `forge_diff(through_setters: true)`, and leaves the record as it was' do
+      record.record_data_entries({ count: -1, active: false }, cadastre)
+      record.record_data_entries({ name: '' }, business_directory)
 
-    expect(error.message).to start_with("2 writers of ActiveRecordMock #{record.id} raised while a forge assigned the forged values: ")
-    expect(error.errors.transform_values(&:message)).to eq('name' => 'name must not be blank', 'count' => 'count must not be negative')
-    expect(error.record).to be(record)
-    expect(record.attributes).to include('name' => 'Original', 'active' => true, 'count' => 1)
-    expect(record).not_to be_changed
-    expect(ActiveRecord::Base.connection.open_transactions).to eq(0)
-    expect(record.forge_diff).to eq('name' => ['Original', ''], 'count' => [1, -1], 'active' => [true, false]) # the raw comparison assigns nothing
+      error = raised { record.forge_diff(through_setters: true) }
+
+      expect(error.message).to start_with("2 writers of ActiveRecordMock #{record.id} raised while a forge assigned the forged values: ")
+      expect(error.errors.transform_values(&:message)).to eq('name' => 'name must not be blank', 'count' => 'count must not be negative')
+      expect(error.record).to be(record)
+      expect(record.attributes).to include('name' => 'Original', 'active' => true, 'count' => 1)
+      expect(record).not_to be_changed
+      expect(ActiveRecord::Base.connection.open_transactions).to eq(0)
+      expect(record.forge_diff).to eq('name' => ['Original', ''], 'count' => [1, -1], 'active' => [true, false]) # the raw comparison assigns nothing
+    end
   end
 
   it 'names the source that decided the group for an attribute that source leaves out' do

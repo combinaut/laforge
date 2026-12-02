@@ -13,7 +13,6 @@ require 'spec_helper'
 # `association_capabilities_spec.rb` shows the association API one capability at a time.
 describe 'Association assignment by importers' do
   before do
-    AssociationCapabilities.setup!
     AssociationCapabilities.reset!
     LaForge::DataSource.where(key: ['cadastre', 'business_directory', 'business_registry', 'map_editor']).delete_all
   end

@@ -66,6 +66,8 @@ describe LaForge::DataSource do
   end
 
   describe 'without the key column' do
+    self.use_transactional_tests = false # MySQL commits a schema change at once
+
     let(:connection) { ActiveRecord::Base.connection }
 
     around do |example|

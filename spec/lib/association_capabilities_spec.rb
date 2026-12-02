@@ -29,7 +29,6 @@ describe 'Association tracking capabilities' do
   include ActiveSupport::Testing::TimeHelpers
 
   before do
-    AssociationCapabilities.setup!
     AssociationCapabilities.reset!
   end
 

@@ -5,7 +5,6 @@ describe 'Rulesets' do
   include ActiveSupport::Testing::TimeHelpers
 
   before do
-    AssociationCapabilities.setup!
     AssociationCapabilities.reset!
     LaForge::PrecedenceRule.where.not(ruleset: LaForge::PrecedenceRule::BASE).delete_all
     LaForge::DataSource.where(key: ['cadastre', 'business_directory', 'business_registry', 'map_editor', 'geocoder']).delete_all
@@ -433,28 +432,32 @@ describe 'Rulesets' do
     LaForge::DataSource.where(key: 'map_archive').delete_all
   end
 
-  it 'adds the ruleset column and indexes with the generated migration, and takes them away again' do
-    migration_class_name = 'AddRulesetToLaforgePrecedenceRules'
-    migration_version = "[#{ActiveRecord::VERSION::MAJOR}.#{ActiveRecord::VERSION::MINOR}]"
-    template = File.read(File.expand_path('../../lib/generators/laforge/templates/rulesets_migration.rb.tt', __dir__))
-    migration = Module.new.tap { |namespace| namespace.module_eval(ERB.new(template).result(binding)) }.const_get(migration_class_name)
-    indexes = -> { ActiveRecord::Base.connection.indexes(:laforge_precedence_rules).to_h { |index| [index.name, index.columns] } }
-    LaForge.fork_ruleset('north')
+  context 'when the migration changes the schema' do
+    self.use_transactional_tests = false # MySQL commits a schema change at once
 
-    ActiveRecord::Migration.suppress_messages { migration.migrate(:down) }
-    LaForge::PrecedenceRule.reset_column_information
-    expect(LaForge::PrecedenceRule.column_names).not_to include('ruleset')
-    expect(indexes.call['index_laforge_precedence_rules_on_scope_and_source']).to eq(%w[record_type record_id attribute_name source_id])
+    it 'adds the ruleset column and indexes with the generated migration, and takes them away again' do
+      migration_class_name = 'AddRulesetToLaforgePrecedenceRules'
+      migration_version = "[#{ActiveRecord::VERSION::MAJOR}.#{ActiveRecord::VERSION::MINOR}]"
+      template = File.read(File.expand_path('../../lib/generators/laforge/templates/rulesets_migration.rb.tt', __dir__))
+      migration = Module.new.tap { |namespace| namespace.module_eval(ERB.new(template).result(binding)) }.const_get(migration_class_name)
+      indexes = -> { ActiveRecord::Base.connection.indexes(:laforge_precedence_rules).to_h { |index| [index.name, index.columns] } }
+      LaForge.fork_ruleset('north')
 
-    ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
-    LaForge::PrecedenceRule.reset_column_information
-    expect(indexes.call).to include('index_laforge_precedence_rules_on_scope_and_source' => %w[record_type record_id attribute_name source_id ruleset],
-                                    'index_laforge_precedence_rules_on_ruleset_and_global_precedence' => %w[ruleset global_precedence])
-    ruleset_column = LaForge::PrecedenceRule.columns_hash['ruleset']
-    expect([ruleset_column.collation, ruleset_column.null, ruleset_column.default]).to eq(['utf8mb4_bin', false, ''])
-    expect(LaForge.rulesets).to be_empty # going down deleted them
-  ensure
-    LaForge::PrecedenceRule.reset_column_information
+      ActiveRecord::Migration.suppress_messages { migration.migrate(:down) }
+      LaForge::PrecedenceRule.reset_column_information
+      expect(LaForge::PrecedenceRule.column_names).not_to include('ruleset')
+      expect(indexes.call['index_laforge_precedence_rules_on_scope_and_source']).to eq(%w[record_type record_id attribute_name source_id])
+
+      ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+      LaForge::PrecedenceRule.reset_column_information
+      expect(indexes.call).to include('index_laforge_precedence_rules_on_scope_and_source' => %w[record_type record_id attribute_name source_id ruleset],
+                                      'index_laforge_precedence_rules_on_ruleset_and_global_precedence' => %w[ruleset global_precedence])
+      ruleset_column = LaForge::PrecedenceRule.columns_hash['ruleset']
+      expect([ruleset_column.collation, ruleset_column.null, ruleset_column.default]).to eq(['utf8mb4_bin', false, ''])
+      expect(LaForge.rulesets).to be_empty # going down deleted them
+    ensure
+      LaForge::PrecedenceRule.reset_column_information
+    end
   end
 
   it 'raises, saying what to pass, for a ruleset or selector it cannot use' do

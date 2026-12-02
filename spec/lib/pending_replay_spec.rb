@@ -19,7 +19,6 @@ describe 'Recordings on a member before its owner is forged' do
   end
 
   before do
-    AssociationCapabilities.setup!
     AssociationCapabilities.reset!
   end
 

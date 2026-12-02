@@ -1930,6 +1930,8 @@ describe 'Usage' do
 
     # The model's own connection goes nowhere, so anything that reaches for a database while it loads raises
     context 'when a model loads without a database' do
+      self.use_transactional_tests = false # a test transaction connects to each new connection pool, to begin a transaction on it
+
       let(:unreachable_base) do
         stub_const('UnreachableRecord', Class.new(ActiveRecord::Base) { self.abstract_class = true })
         UnreachableRecord.tap { |base| base.establish_connection(adapter: 'mysql2', host: '127.0.0.1', port: 1, database: 'none') }
