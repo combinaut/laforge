@@ -4,12 +4,10 @@ describe 'ActiveRecordExtensions' do
   context 'querying' do
     let(:record) { ActiveRecordMock.create(name: "Post") }
     let(:record2) { ActiveRecordMock.create(name: "News") }
-    let(:data_source) { LaForge::DataSource.find_or_create_by!(key: "bbc") { |source| source.precedence = 1 } }
-    let(:data_source2) { LaForge::DataSource.find_or_create_by!(key: "guardian") { |source| source.precedence = 2 } }
+    let(:data_source) { LaForge::DataSource.create!(key: "bbc", precedence: 1) }
+    let(:data_source2) { LaForge::DataSource.create!(key: "guardian", precedence: 2) }
 
     before(:each) do
-      LaForge::DataEntry.destroy_all
-      ActiveRecordMock.delete_all
       LaForge::DataEntry.create(source: data_source, record: record, attribute_name: "name", value: "Article")
       LaForge::DataEntry.create(source: data_source2, record: record2, attribute_name: "active", value: true)
     end
@@ -180,7 +178,7 @@ describe 'ActiveRecordExtensions' do
       end
 
       it 'returns a record once when several other sources provide the attribute' do
-        third_source = LaForge::DataSource.find_or_create_by!(key: "reuters") { |source| source.precedence = 3 }
+        third_source = LaForge::DataSource.create!(key: "reuters", precedence: 3)
         LaForge::DataEntry.create(source: third_source, record: record2, attribute_name: "active", value: false)
 
         expect(ActiveRecordMock.with_attribute_without_source('active', data_source)).to eq([record2])
@@ -235,8 +233,8 @@ describe 'ActiveRecordExtensions' do
   end
 
   describe 'the querying scopes as sets of records' do
-    let(:data_source) { LaForge::DataSource.find_or_create_by!(key: "bbc") { |source| source.precedence = 1 } }
-    let(:data_source2) { LaForge::DataSource.find_or_create_by!(key: "guardian") { |source| source.precedence = 2 } }
+    let(:data_source) { LaForge::DataSource.create!(key: "bbc", precedence: 1) }
+    let(:data_source2) { LaForge::DataSource.create!(key: "guardian", precedence: 2) }
     let(:sources) { [data_source.id, data_source2.id] }
     let(:attributes) { %w[name active] }
     let(:subsets) { ->(items) { (0..items.size).flat_map { |size| items.combination(size).to_a } } }
@@ -258,8 +256,6 @@ describe 'ActiveRecordExtensions' do
 
     # A record for every possible set of entries. Another model's record with the same id has the entries it lacks.
     let!(:records) do
-      LaForge::DataEntry.delete_all
-      ActiveRecordMock.delete_all
       pairs = attributes.product(sources)
       subsets[pairs].to_h do |entries|
         record = ActiveRecordMock.create!(name: "Place")
@@ -306,7 +302,7 @@ describe 'ActiveRecordExtensions' do
   end
 
   describe '#laforge' do
-    let(:data_source) { LaForge::DataSource.find_or_create_by!(key: "bbc") { |source| source.precedence = 1 } }
+    let(:data_source) { LaForge::DataSource.create!(key: "bbc", precedence: 1) }
 
     it "holds the methods the model delegates to it, and the model's laforge holds the class methods" do
       record = ActiveRecordMock.new
@@ -343,7 +339,7 @@ describe 'ActiveRecordExtensions' do
 
   describe '#forge!' do
     let(:record) { ActiveRecordMock.create(name: "Post", active: true) }
-    let(:data_source) { LaForge::DataSource.find_or_create_by!(key: "bbc") { |source| source.precedence = 1 } }
+    let(:data_source) { LaForge::DataSource.create!(key: "bbc", precedence: 1) }
     let(:data_entry) { LaForge::DataEntry.new(record: record, source_id: data_source.id) }
 
     it 'changes the database record' do
@@ -366,7 +362,7 @@ describe 'ActiveRecordExtensions' do
 
     it 'falls back to the next source when a block is passed that removes the resolved data entry' do
       LaForge::DataEntry.create!(record: record, source_id: data_source.id, attribute_name: "name", value: "Article")
-      higher = LaForge::DataSource.find_or_create_by!(key: "guardian") { |source| source.precedence = 2 }
+      higher = LaForge::DataSource.create!(key: "guardian", precedence: 2)
       LaForge::DataEntry.create!(record: record, source_id: higher.id, attribute_name: "name", value: "Story")
       record.reload.forge!
 
@@ -389,15 +385,15 @@ describe 'ActiveRecordExtensions' do
 
   describe '#forge' do
     let(:record) { ActiveRecordMock.create(name: "Post", active: true) }
-    let(:data_source) { LaForge::DataSource.find_or_create_by!(key: "bbc") { |source| source.precedence = 1 } }
+    let(:data_source) { LaForge::DataSource.create!(key: "bbc", precedence: 1) }
     let(:data_entry) { LaForge::DataEntry.new(record: record, source_id: data_source.id) }
 
-    let(:preceding_data_source) { LaForge::DataSource.find_or_create_by!(key: "guardian") { |source| source.precedence = 2 } }
+    let(:preceding_data_source) { LaForge::DataSource.create!(key: "guardian", precedence: 2) }
     let(:preceding_data_entry) { LaForge::DataEntry.new(record: record, source_id: preceding_data_source.id) }
 
     it 'ranks an entry whose source has no global precedence below every source that has one, a negative one included' do
       # An entry whose source was deleted has no global rule
-      negative_source = LaForge::DataSource.find_or_create_by!(key: "negative") { |source| source.precedence = -5 }
+      negative_source = LaForge::DataSource.create!(key: "negative", precedence: -5)
       LaForge::DataEntry.create!(record: record, source_id: negative_source.id, attribute_name: "name", value: "Ranked")
       LaForge::DataEntry.create!(record: record, source_id: data_source.id, attribute_name: "name", value: "Unranked")
       LaForge::PrecedenceRule.global.where(source_id: data_source.id).delete_all
@@ -405,10 +401,6 @@ describe 'ActiveRecordExtensions' do
       record.reload.forge
 
       expect(record.name).to eq("Ranked")
-    ensure
-      data_source.reload.update!(precedence: 1) # other examples expect every source to have a global precedence; reloaded, as its cached rule was deleted
-      LaForge::DataEntry.where(source_id: negative_source.id).delete_all
-      negative_source.destroy! # frees its precedence for other examples
     end
 
     it 'sets the record attributes from the data entries' do
@@ -486,7 +478,7 @@ describe 'ActiveRecordExtensions' do
   end
 
   describe '#forge_attributes' do
-    let(:data_source) { LaForge::DataSource.find_or_create_by!(key: "bbc") { |source| source.precedence = 1 } }
+    let(:data_source) { LaForge::DataSource.create!(key: "bbc", precedence: 1) }
     let(:record) { ActiveRecordMock.create(name: "Post", active: true) }
     let!(:data_entry) { LaForge::DataEntry.create!(record: record, attribute_name: "name", value: "Article", source_id: data_source.id) }
 
@@ -516,7 +508,7 @@ describe 'ActiveRecordExtensions' do
     end
 
     it 'lists attributes highest precedence first, whichever entry each resolves to' do
-      higher_source = LaForge::DataSource.find_or_create_by!(key: "guardian") { |source| source.precedence = 2 }
+      higher_source = LaForge::DataSource.create!(key: "guardian", precedence: 2)
       record.record_data_entries({count: 3}, higher_source.key)
 
       expect(record.forge_attributes.keys.first).to eq("count")
@@ -524,7 +516,7 @@ describe 'ActiveRecordExtensions' do
   end
 
   describe '#record_data_entries' do
-    let(:data_source) { LaForge::DataSource.find_or_create_by!(key: "bbc") { |source| source.precedence = 1 } }
+    let(:data_source) { LaForge::DataSource.create!(key: "bbc", precedence: 1) }
     let(:record) { ActiveRecordMock.create(name: "Post") }
 
     it 'builds a data_entry for an attribute passed' do
@@ -625,8 +617,8 @@ describe 'ActiveRecordExtensions' do
   end
 
   describe '#data_sources' do
-    let(:data_source) { LaForge::DataSource.find_or_create_by!(key: "bbc") { |source| source.precedence = 1 } }
-    let(:data_source2) { LaForge::DataSource.find_or_create_by!(key: "guardian") { |source| source.precedence = 2 } }
+    let(:data_source) { LaForge::DataSource.create!(key: "bbc", precedence: 1) }
+    let(:data_source2) { LaForge::DataSource.create!(key: "guardian", precedence: 2) }
     let(:record) { ActiveRecordMock.create(name: "Post") }
 
     before do
@@ -654,7 +646,7 @@ describe 'ActiveRecordExtensions' do
   end
 
   describe '#data_source?' do
-    let(:data_source) { LaForge::DataSource.find_or_create_by!(key: "bbc") { |source| source.precedence = 1 } }
+    let(:data_source) { LaForge::DataSource.create!(key: "bbc", precedence: 1) }
     let(:record) { ActiveRecordMock.create(name: "Post") }
 
     it 'returns true when the record has a data_entry from the source' do
@@ -668,8 +660,8 @@ describe 'ActiveRecordExtensions' do
   end
 
   describe '#data_source_keys' do
-    let(:data_source) { LaForge::DataSource.find_or_create_by!(key: "bbc") { |source| source.precedence = 1 } }
-    let(:data_source2) { LaForge::DataSource.find_or_create_by!(key: "guardian") { |source| source.precedence = 2 } }
+    let(:data_source) { LaForge::DataSource.create!(key: "bbc", precedence: 1) }
+    let(:data_source2) { LaForge::DataSource.create!(key: "guardian", precedence: 2) }
     let(:record) { ActiveRecordMock.create(name: "Post") }
 
     it 'returns a list of sources for the data_entries' do

@@ -14,6 +14,19 @@ Dir[File.join(ENGINE_RAILS_ROOT, "spec/support/**/*.rb")].each {|f| require f }
 
 RSpec.configure do |config|
   config.order = "random"
+
+  # Each example runs in a transaction that is rolled back after it, so it leaves no rows behind. MySQL commits a schema
+  # change at once, which ends the transaction, so an example group that changes the schema sets
+  # `self.use_transactional_tests = false`, and every table is emptied after each of its examples instead.
+  config.use_transactional_fixtures = true
+  config.after do
+    next if run_in_transaction?
+
+    connection = ActiveRecord::Base.connection
+    connection.disable_referential_integrity do
+      (connection.tables - %w[schema_migrations ar_internal_metadata]).each { |table| connection.execute("DELETE FROM #{connection.quote_table_name(table)}") }
+    end
+  end
 end
 
 ActiveRecord::Schema.define(version: 0) do
@@ -77,3 +90,5 @@ class ActiveRecordMock < ActiveRecord::Base
 
   laforged
 end
+
+AssociationCapabilities.setup! # outside any example, as creating its tables commits

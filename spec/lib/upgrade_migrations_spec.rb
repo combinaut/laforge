@@ -4,6 +4,8 @@ require 'spec_helper'
 # and back again.
 # It replaces LaForge's tables, so it puts them back as laforge:install creates them when it is done.
 describe 'The upgrade migrations' do
+  self.use_transactional_tests = false # MySQL commits a schema change at once
+
   let(:tables) { %i[laforge_precedence_rules laforge_data_entries laforge_data_sources] } # those referencing sources first
   let(:upgrades) do
     {

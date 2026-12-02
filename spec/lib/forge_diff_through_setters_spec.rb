@@ -22,15 +22,7 @@ describe 'forge_diff through setters' do
     end
   end
 
-  before do
-    AssociationCapabilities.setup!
-    AssociationCapabilities.reset!
-    ActiveRecord::Base.connection.execute('DELETE FROM listed_tenants')
-    LaForge::PrecedenceRule.where.not(ruleset: LaForge::PrecedenceRule::BASE).delete_all
-    define_tenant
-  end
-
-  after { LaForge::PrecedenceRule.where.not(ruleset: LaForge::PrecedenceRule::BASE).delete_all }
+  before { define_tenant }
 
   let(:low) { LaForge::DataSource.create!(key: 'low', precedence: 11) }
   let(:high) { LaForge::DataSource.create!(key: 'high', precedence: 12) }
@@ -325,6 +317,10 @@ describe 'forge_diff through setters' do
   end
 
   describe 'writers that write to the database' do
+    # forge_diff rolls back a transaction of its own, or a savepoint inside an open one. These examples check which, so
+    # they run outside the test transaction, which would make each a savepoint.
+    self.use_transactional_tests = false
+
     # A tenant whose `category_name=` replaces the category of that name, as a writer that maintains another table does
     def define_categorizing_tenant(&body)
       define_tenant do

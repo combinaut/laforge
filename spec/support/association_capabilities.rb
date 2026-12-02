@@ -1,19 +1,10 @@
 # Schema and models for `association_capabilities_spec.rb` and `association_importer_scenarios_spec.rb`.
 #
-# `setup!` is called from a `before` hook, since `laforged` reads a model's columns when it is declared.
+# `spec_helper.rb` calls `setup!` once the schema is defined, since `laforged` reads a model's columns when it is declared.
 module AssociationCapabilities
-  TABLES = %w[places categories place_categories parcels parcel_link_types parcel_links tenants opening_hours markers].freeze
-
   def self.setup!
-    create_tables unless @tables_created
+    create_tables
     define_models
-  end
-
-  def self.reset!
-    TABLES.each { |table| ActiveRecord::Base.connection.execute("DELETE FROM #{table}") }
-    LaForge::DataEntry.delete_all
-    LaForge::PrecedenceRule.where.not(record_type: LaForge::PrecedenceRule::ANY_TYPE).delete_all
-    LaForge::DataSource.where(key: %w[low high top]).delete_all # their global precedence rules go with them
   end
 
   def self.create_tables
@@ -85,8 +76,6 @@ module AssociationCapabilities
         t.string :opens_at
       end
     end
-
-    @tables_created = true
   end
 
   def self.define_models

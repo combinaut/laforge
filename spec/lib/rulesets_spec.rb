@@ -4,22 +4,10 @@ require 'spec_helper'
 describe 'Rulesets' do
   include ActiveSupport::Testing::TimeHelpers
 
-  before do
-    AssociationCapabilities.setup!
-    AssociationCapabilities.reset!
-    LaForge::PrecedenceRule.where.not(ruleset: LaForge::PrecedenceRule::BASE).delete_all
-    LaForge::DataSource.where(key: ['cadastre', 'business_directory', 'business_registry', 'map_editor', 'geocoder']).delete_all
-  end
-
   around do |example|
     example.run
   ensure
     LaForge.ruleset_selector = nil
-  end
-
-  after do
-    LaForge::DataSource.where(key: ['cadastre', 'business_directory', 'business_registry', 'map_editor', 'geocoder']).delete_all # their rules go with them
-    LaForge::PrecedenceRule.where.not(ruleset: LaForge::PrecedenceRule::BASE).delete_all
   end
 
   let!(:business_registry) { LaForge::DataSource.create!(key: 'business_registry', precedence: 41) }
@@ -334,8 +322,6 @@ describe 'Rulesets' do
     geocoder = LaForge::DataSource.create!(key: 'geocoder', precedence: LaForge::PrecedenceRule.global.in_ruleset('north').maximum(:precedence) + 1)
     expect(geocoder.precedence).to be < map_editor.precedence # below the four sources in the base rules
     expect(LaForge::PrecedenceRule.global.in_ruleset('north').order(precedence: :desc).first.source).to eq(geocoder) # above every source in north
-  ensure
-    LaForge::DataSource.where(key: 'geocoder').delete_all
   end
 
   it "leaves the rulesets alone when an existing source's base precedence changes, even to a number another source holds in a ruleset" do
@@ -361,8 +347,6 @@ describe 'Rulesets' do
 
     geocoder = LaForge::DataSource.create!(key: 'geocoder', precedence: -2)
     expect(LaForge::PrecedenceRule.where(source: geocoder).pluck(:ruleset, :precedence)).to contain_exactly(['', -2], ['north', -2], ['south', -2])
-  ensure
-    LaForge::DataSource.where(key: 'geocoder').delete_all
   end
 
   it 'writes nothing for a source saved without validation whose precedence another source holds in a ruleset' do
@@ -371,16 +355,12 @@ describe 'Rulesets' do
     expect { geocoder.save(validate: false) }.to raise_error(ArgumentError, /\APrecedence -1 is held by "map_editor" in ruleset "north", .* first move that source, as with LaForge.update_source_precedence\("map_editor", \.\.\., ruleset: "north"\)/)
     expect(LaForge::DataSource.exists?(key: 'geocoder')).to be(false)
     expect(LaForge::PrecedenceRule.where(precedence: -1).pluck(:source_id)).to eq([map_editor.id])
-  ensure
-    LaForge::DataSource.where(key: 'geocoder').delete_all
   end
 
   it 'gives a source saved without a global precedence none in a ruleset either' do
     LaForge.fork_ruleset('north')
     unranked = LaForge::DataSource.new(key: 'geocoder').tap { |source| source.save!(validate: false) }
     expect(LaForge::PrecedenceRule.where(source: unranked)).to be_empty
-  ensure
-    LaForge::DataSource.where(key: 'geocoder').delete_all
   end
 
   it 'forgets a fork or a reset that rolls back, inside one precedence cache block' do
@@ -429,32 +409,34 @@ describe 'Rulesets' do
 
     archive = LaForge::DataSource.create!(key: 'map_archive', precedence: LaForge::DataSource.maximum_precedence + 1)
     expect(%w[North north].map { |ruleset| LaForge::PrecedenceRule.global.in_ruleset(ruleset).find_by!(source: archive).precedence }).to eq([archive.precedence] * 2)
-  ensure
-    LaForge::DataSource.where(key: 'map_archive').delete_all
   end
 
-  it 'adds the ruleset column and indexes with the generated migration, and takes them away again' do
-    migration_class_name = 'AddRulesetToLaforgePrecedenceRules'
-    migration_version = "[#{ActiveRecord::VERSION::MAJOR}.#{ActiveRecord::VERSION::MINOR}]"
-    template = File.read(File.expand_path('../../lib/generators/laforge/templates/rulesets_migration.rb.tt', __dir__))
-    migration = Module.new.tap { |namespace| namespace.module_eval(ERB.new(template).result(binding)) }.const_get(migration_class_name)
-    indexes = -> { ActiveRecord::Base.connection.indexes(:laforge_precedence_rules).to_h { |index| [index.name, index.columns] } }
-    LaForge.fork_ruleset('north')
+  context 'when the migration changes the schema' do
+    self.use_transactional_tests = false # MySQL commits a schema change at once
 
-    ActiveRecord::Migration.suppress_messages { migration.migrate(:down) }
-    LaForge::PrecedenceRule.reset_column_information
-    expect(LaForge::PrecedenceRule.column_names).not_to include('ruleset')
-    expect(indexes.call['index_laforge_precedence_rules_on_scope_and_source']).to eq(%w[record_type record_id attribute_name source_id])
+    it 'adds the ruleset column and indexes with the generated migration, and takes them away again' do
+      migration_class_name = 'AddRulesetToLaforgePrecedenceRules'
+      migration_version = "[#{ActiveRecord::VERSION::MAJOR}.#{ActiveRecord::VERSION::MINOR}]"
+      template = File.read(File.expand_path('../../lib/generators/laforge/templates/rulesets_migration.rb.tt', __dir__))
+      migration = Module.new.tap { |namespace| namespace.module_eval(ERB.new(template).result(binding)) }.const_get(migration_class_name)
+      indexes = -> { ActiveRecord::Base.connection.indexes(:laforge_precedence_rules).to_h { |index| [index.name, index.columns] } }
+      LaForge.fork_ruleset('north')
 
-    ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
-    LaForge::PrecedenceRule.reset_column_information
-    expect(indexes.call).to include('index_laforge_precedence_rules_on_scope_and_source' => %w[record_type record_id attribute_name source_id ruleset],
-                                    'index_laforge_precedence_rules_on_ruleset_and_global_precedence' => %w[ruleset global_precedence])
-    ruleset_column = LaForge::PrecedenceRule.columns_hash['ruleset']
-    expect([ruleset_column.collation, ruleset_column.null, ruleset_column.default]).to eq(['utf8mb4_bin', false, ''])
-    expect(LaForge.rulesets).to be_empty # going down deleted them
-  ensure
-    LaForge::PrecedenceRule.reset_column_information
+      ActiveRecord::Migration.suppress_messages { migration.migrate(:down) }
+      LaForge::PrecedenceRule.reset_column_information
+      expect(LaForge::PrecedenceRule.column_names).not_to include('ruleset')
+      expect(indexes.call['index_laforge_precedence_rules_on_scope_and_source']).to eq(%w[record_type record_id attribute_name source_id])
+
+      ActiveRecord::Migration.suppress_messages { migration.migrate(:up) }
+      LaForge::PrecedenceRule.reset_column_information
+      expect(indexes.call).to include('index_laforge_precedence_rules_on_scope_and_source' => %w[record_type record_id attribute_name source_id ruleset],
+                                      'index_laforge_precedence_rules_on_ruleset_and_global_precedence' => %w[ruleset global_precedence])
+      ruleset_column = LaForge::PrecedenceRule.columns_hash['ruleset']
+      expect([ruleset_column.collation, ruleset_column.null, ruleset_column.default]).to eq(['utf8mb4_bin', false, ''])
+      expect(LaForge.rulesets).to be_empty # going down deleted them
+    ensure
+      LaForge::PrecedenceRule.reset_column_information
+    end
   end
 
   it 'raises, saying what to pass, for a ruleset or selector it cannot use' do

@@ -18,11 +18,6 @@ describe 'Recordings on a member before its owner is forged' do
     end
   end
 
-  before do
-    AssociationCapabilities.setup!
-    AssociationCapabilities.reset!
-  end
-
   let(:low) { LaForge::DataSource.create!(key: 'low', precedence: 11) }
   let(:high) { LaForge::DataSource.create!(key: 'high', precedence: 12) }
   let(:place) { Place.create!(name: 'Harbor Building') }

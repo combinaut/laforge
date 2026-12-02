@@ -28,12 +28,7 @@ require 'spec_helper'
 describe 'Association tracking capabilities' do
   include ActiveSupport::Testing::TimeHelpers
 
-  before do
-    AssociationCapabilities.setup!
-    AssociationCapabilities.reset!
-  end
-
-  # The sources differ only in precedence, numbered clear of the other specs' sources.
+  # The sources differ only in precedence.
   let(:low) { LaForge::DataSource.create!(key: 'low', precedence: 11) }
   let(:high) { LaForge::DataSource.create!(key: 'high', precedence: 12) }
   let(:top) { LaForge::DataSource.create!(key: 'top', precedence: 13) }
@@ -529,7 +524,6 @@ describe 'Association tracking capabilities' do
       ListingMock.has_many :children, -> { order(:count) }, class_name: 'ActiveRecordMock', foreign_key: :parent_id
       ListingMock.laforged(associations: { children: { key: :name } })
       listing = ListingMock.create!(name: 'Harbor Building')
-      ActiveRecordMock.where(parent_id: listing.id).delete_all # rows other specs left pointing at this id
       listing.record_data_entries({ children: [{ name: 'Corner Café' }, { name: 'Harbor Books' }] }, low)
       listing.forge!
 
@@ -1666,8 +1660,6 @@ describe 'Association tracking capabilities' do
       exclude_without_tombstone(corner_cafe, low) # replaces its own inclusion
       place.save!
       expect(member_list_of(low)).to have_attributes(include: [], no_tombstone: [{ 'id' => corner_cafe.id }])
-    ensure
-      low.update!(active: true)
     end
 
     it 'ignores an expired inclusion, or the member list of another source that expired, when checking', capability: 'C248' do
@@ -3611,7 +3603,6 @@ describe 'Association tracking capabilities' do
       PinnedPlace.has_many :pins, class_name: 'ActiveRecordMock', foreign_key: :parent_id # each pin references a subject of any model
       PinnedPlace.laforged(associations: { pins: {} })
       pinned_place = PinnedPlace.create!(name: 'Harbor Building')
-      ActiveRecordMock.where(parent_id: pinned_place.id).delete_all # rows other specs left pointing at this id
 
       expect(PinnedPlace.laforge.association(:pins).key).to eq(%w[subject_id subject_type])
       pinned_place.record_data_entries({ pins: [{ subject_id: 1, subject_type: 'Category' }, { subject_id: 1, subject_type: 'Parcel' }] }, low)
