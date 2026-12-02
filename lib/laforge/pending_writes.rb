@@ -41,11 +41,13 @@ module LaForge
       @replaced_members.select { |removed, _| removed.equal?(config) }.map(&:last)
     end
 
-    # Drops the removal of `member` from the pending writes when a forge includes it again. A member the application
-    # marked for destruction itself is left marked.
+    # Drops the removal of `member` from the pending writes when a forge includes it again, and returns whether there
+    # was one. A member the application marked for destruction itself is left marked.
     def cancel_removal(config, member)
-      LaForge::ActiveRecord.set_marked_for_destruction(member, false) if @marked_members.reject! { |marked| marked.equal?(member) }
-      @replaced_members.reject! { |_, replaced| replaced.equal?(member) }
+      marked = @marked_members.reject! { |marked_member| marked_member.equal?(member) } # nil when nothing was removed
+      LaForge::ActiveRecord.set_marked_for_destruction(member, false) if marked
+      replaced = @replaced_members.reject! { |_, replaced_member| replaced_member.equal?(member) }
+      !(marked || replaced).nil?
     end
 
     # Adds the destruction of an entry a forge withdrew from one of the record's members once the record is saved
@@ -53,8 +55,8 @@ module LaForge
       @withdrawn_entries << entry
     end
 
-    # Returns the new members forges built for a tracked association and the record has not saved yet, by placeholder
-    # key (see AssociationConfig)
+    # Returns the members forges built for a tracked association and the record has not saved yet, by key (see
+    # AssociationConfig)
     def created_members(config)
       @created_members[config.name] ||= {}
     end

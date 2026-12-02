@@ -3,7 +3,7 @@ module LaForge
   module Inspection
     extend ActiveSupport::Concern
 
-    API = %i[data_source? data_source_keys source_values member_sources new_member tombstones membership_expiries].freeze
+    API = %i[data_source? data_source_keys source_values member_sources unlisted_members new_member tombstones membership_expiries].freeze
     CLASS_API = %i[source_values].freeze
 
     # Whether the source has entries on this record
@@ -27,6 +27,13 @@ module LaForge
     def member_sources(name, **member)
       reset_resolver_unless_held # selects the ruleset and reads the rules again, unless an enclosing forge holds them
       TrackedAssociation.new(record, self.class.association(name)).member_sources(member.stringify_keys)
+    end
+
+    # Returns the saved members of the tracked association `name` that no member list a forge reads includes, such as
+    # rows no member list has named, and members only an expired member list or an inactive source's member list
+    # included. A forge leaves them as they are, so an importer can decide what to do with them. Deletes nothing.
+    def unlisted_members(name)
+      TrackedAssociation.new(record, self.class.association(name)).unlisted_members
     end
 
     # Returns the member a forge of this record built for the new member that `token` identifies in the tracked

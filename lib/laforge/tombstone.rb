@@ -1,6 +1,6 @@
 module LaForge
   # `Tombstone` is a tombstone, what a partial list keeps of a member it excluded once a forge has removed the member's
-  # row. Every member list that has not expired names the member by the tombstone's key from then on (see
+  # row. Every member list, expired or not, names the member by the tombstone's key from then on (see
   # AssociationConfig). The association's tombstone matcher compares each new member a source lists with the tombstones,
   # so membership decides a member listed again as the excluded member it was.
   #

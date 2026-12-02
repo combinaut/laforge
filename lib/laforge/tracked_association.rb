@@ -11,8 +11,10 @@ module LaForge
   # `dependent:` option. What a member list says about a member besides its key waits there as pending until a forge
   # includes the member, and is then recorded on the member as the source's entries, like attributes recorded on the
   # member directly. So nothing is created for a member membership excludes, and a member's attributes are resolved on
-  # the member alone. The owner's forge forges the members it records on or withdraws a source from, and any other
-  # member is forged on its own.
+  # the member alone. The owner's forge forges the members it records on or withdraws a source from, and each loaded
+  # member with a loaded entry that newly counts as expired, its own or one on a loaded member below it. That includes
+  # an expiry on a source that fired while recording on the member directly, and then the forge applies that recording's
+  # other values too. Any other member is forged on its own.
   #
   # Withdrawing a source from a member drops the source's entries on the member, and makes each of its member lists for
   # the member's own tracked associations withdraw every member it named. A forge withdraws each source whose member
@@ -51,6 +53,19 @@ module LaForge
         end
       end
 
+      # @api private
+      # Whether `record`, or a loaded member below it, has a loaded entry that newly counts as expired: one with an
+      # unsaved expiry that has passed. Reads only what is loaded, so it makes no query.
+      def newly_expired_entry?(record)
+        entries = record.association(:data_entries)
+        return true if entries.loaded? && entries.target.any? { |entry| entry.will_save_change_to_expires_at? && entry.expired? }
+
+        record.class.laforge.associations.each_value.any? do |config|
+          association = record.association(config.name.to_sym)
+          association.loaded? && Array.wrap(association.target).any? { |member| newly_expired_entry?(member) }
+        end
+      end
+
       # See `LaForge.resolved_tombstone`.
       def resolved_tombstone(record, source)
         raise ArgumentError, "#{record.class.name} #{record.id} already exists; resolved_tombstone checks a new member before it is created" if record.persisted?
@@ -83,7 +98,7 @@ module LaForge
 
         sources.to_h do |source|
           listed = listed_members(config, member_lists[source], rows, member_entries, source)
-          [source, listed + unlisted_members(config, listed, rows, member_entries, source)]
+          [source, listed + members_with_entries_only(config, listed, rows, member_entries, source)]
         end
       end
 
@@ -96,7 +111,7 @@ module LaForge
       end
 
       # Returns the member hash of each of `rows` that `listed` leaves out and the source has entries on
-      def unlisted_members(config, listed, rows, member_entries, source)
+      def members_with_entries_only(config, listed, rows, member_entries, source)
         rows.values.reject { |record| listed.any? { |member| config.key_of(member) == config.record_key(record) } }
             .select { |record| (member_entries[record.id] || []).any? { |entry| entry.source == source } }
             .map { |record| with_member_attributes(config, config.key_hash(record), record, member_entries, source, []) }
@@ -249,12 +264,16 @@ module LaForge
       end
     end
 
-    # Expires at `at` the source's entries on each member `list`, the source's member list, names, which are its own
-    # entries and those on its members down every level (see `Recording#expire_source_entries`). A new member is the one
-    # a forge built for it and the owner has not saved yet.
+    # Expires at `at` the source's entries on each member that `list`, the source's member list, names. That covers the
+    # source's entries on the member itself and on the member's own members, down every level (see
+    # `Recording#expire_source_entries`). For a new member, the member is the one a forge built for it and the owner has
+    # not saved yet. Every row with a listed key counts, so when several rows share a key, which a forge raises for, the
+    # source's entries on each are expired.
     def expire_listed_members(list, source_id, at)
-      keys = list.listed_keys(config).map { |member| config.key_of(member) }
-      keys.filter_map { |key| existing[key] || created[key] }.each { |member| member.laforge.expire_source_entries(source_id, nil, at) }
+      by_key = config.members_of(owner).group_by { |record| config.record_key(record) }
+      members = list.listed_keys(config).flat_map { |member| config.key_of(member).then { |key| by_key[key] || [created[key]].compact } }
+      preload_for_expiry(members, source_id)
+      members.each { |member| member.laforge.expire_source_entries(source_id, nil, at) }
     end
 
     # Returns the expiries in every one of the owner's member lists for the association, as
@@ -269,14 +288,14 @@ module LaForge
     end
 
     # Applies membership to the owner's members in memory, for the owner's save to write. It also forges each loaded
-    # member with an unsaved change to the expiry of one of its loaded entries, whoever changed it, as
-    # `expire_data_entries` does, so a member falls back at its owner's forge. When no member list counts, as when every
-    # one has expired, it only drops the members earlier forges built and the owner has not saved, and forges those
-    # members.
+    # member with an entry that newly counts as expired (see `newly_expired_entry?`), whoever expired it, so a member
+    # `expire_data_entries` reached falls back at its owner's forge. When no member list counts, as when every one has
+    # expired, the forge applies no membership. In that case it only drops the members earlier forges built and the
+    # owner has not saved, and forges those loaded members.
     def forge
       if member_lists.empty?
         discard_created if created.any?
-        expiry_changed(association.loaded? ? config.members_of(owner) : []).each(&:forge)
+        config.members_of(owner).select { |member| TrackedAssociation.newly_expired_entry?(member) }.each(&:forge) if association.loaded?
         return
       end
 
@@ -315,16 +334,16 @@ module LaForge
       }.tap { |result| result[:skipped] = skipped.map { |member| config.key_hash(member) } if skipped.any? }
     end
 
-    # Names each saved member of `created` by its id in every member list of the association that has not expired, or
-    # whose expiry the same save wrote, in place of its placeholder key. A member list that had expired before may name
-    # an old new member by a token another source now uses. Each changed member list is saved at once and keeps its
-    # recorded_at, since its source said nothing new.
+    # Names each saved member of `created` by its id, in place of its placeholder key, in every member list of the
+    # association, expired or not, since `source_values` and `withdraw_source` read what an expired one names. A member
+    # built by its key columns keeps that key. Each changed member list is saved at once and keeps its recorded_at, since
+    # its source said nothing new.
     def name_created(created)
       names = created.select { |_, record| record.persisted? }.transform_values { |record| config.key_hash(record) }
       return if names.empty?
 
       owner.laforge.filter_data_entries_in_memory(attributes: config.name).each do |entry|
-        next if entry.destroyed? || entry.marked_for_destruction? || (entry.expired? && !entry.saved_change_to_expires_at?)
+        next if entry.destroyed? || entry.marked_for_destruction?
 
         value = MemberList.new(entry.value).renamed(config, names)
         entry.update!(value: value) unless value == entry.value
@@ -397,6 +416,15 @@ module LaForge
       }
     end
 
+    # Returns the owner's saved members that no member list a forge reads includes (see `Inspection#unlisted_members`).
+    # Reads the loaded member lists and loads the association, so it makes no query per member.
+    def unlisted_members
+      config.members_of(owner).select(&:persisted?).reject do |member|
+        key = config.record_key(member)
+        member_lists.any? { |_, list| list.decision(config, key) == :include }
+      end
+    end
+
     private
 
     # Returns [included, excluded, tombstone] for a partial list's `members`, a list to include or
@@ -454,21 +482,23 @@ module LaForge
 
     # Raises when one of `members`, key hashes the source's member list is to include, is a new member whose placeholder
     # key another source's member list includes, naming that source. The two sources' new members would otherwise be
-    # one member. Member lists that have expired or are marked for destruction are left out, as are the nested member
-    # lists a forge records from pending items, which were recorded before the forge could check them.
+    # one member. An expired member list counts too, since a forge names its members the same way as everywhere else
+    # (see `name_created`). Member lists marked for destruction are left out, as are the nested member lists a forge
+    # records from pending items, which were recorded before the forge could check them.
     def assert_placeholder_keys_unused!(members, source)
       placeholders = members.select { |member| config.new_member?(member) }.map { |member| config.key_of(member) }
       return if placeholders.empty? || owner.laforge.replaying?
 
       source_id = DataSource.normalize_source_id(source)
       owner.laforge.filter_data_entries_in_memory(attributes: config.name).each do |entry|
-        next if entry.source_id == source_id || entry.marked_for_destruction? || entry.expired?
+        next if entry.source_id == source_id || entry.marked_for_destruction?
 
         list = MemberList.new(entry.value)
         used = placeholders.find { |key| list.includes?(config, key) }
         next unless used
 
-        raise ArgumentError, "#{owner.class.name}##{config.name}: the #{config.describe_key(used)} already names a new member in #{entry.source.key}'s member list. " \
+        listing = entry.expired? ? "#{entry.source.key}'s expired member list" : "#{entry.source.key}'s member list"
+        raise ArgumentError, "#{owner.class.name}##{config.name}: the #{config.describe_key(used)} already names a new member in #{listing}. " \
                              "Pass another token for this new member, or name the one #{entry.source.key} listed by its #{config.klass.primary_key} " \
                              "once #{owner.class.name} #{owner.id.inspect} is saved"
       end
@@ -623,7 +653,7 @@ module LaForge
       included.filter_map do |member|
         key = config.key_of(member)
         items = pending.fetch(key, [])
-        record = existing.delete(key)&.then { |kept| keep(kept) } || created[key] || add(member, described: items.any?)
+        record = existing.delete(key)&.then { |kept| keep(kept, key) } || created[key] || add(member, described: items.any?)
         next unless record
 
         recorded_on << record if record.laforge.replay_pending(items).any?
@@ -631,20 +661,25 @@ module LaForge
       end
     end
 
-    # Cancels an earlier forge's removal of `record`, and puts it back in the association when that forge took it out
-    # unsaved (see `remove_unclaimed`)
-    def keep(record)
-      owner.laforge.pending_writes.cancel_removal(config, record)
-      association.target << record if config.collection? && record.new_record? && association.target.none? { |member| member.equal?(record) }
+    # Cancels an earlier forge's removal of `record`, the member with `key`. When that forge took out a member a forge
+    # built (see `remove_unclaimed`), it goes back in the association and in `created`, so a later forge drops it again
+    # when membership no longer includes it.
+    def keep(record, key)
+      canceled = owner.laforge.pending_writes.cancel_removal(config, record)
+      return record unless canceled && record.new_record?
+
+      created[key] = record
+      association.target << record if config.collection? && association.target.none? { |member| member.equal?(record) }
       record
     end
 
-    # Returns a member built for an included `member` that does not exist, or nil when it is skipped. A new member is
-    # kept in `created` by its placeholder key, so a later forge before the save finds it. A member named by an id that
-    # is not one of the owner's is skipped with a warning, since LaForge does not create a record with a given id. A
-    # member named by a tombstone's key is skipped when `described` is false, since the key alone says nothing about the
-    # member. A member list can go on naming the key after the tombstone's exclusion stops counting. It is built when a
-    # source next lists it with its attributes. Any other is built by `build`, which can skip it too.
+    # Returns a member built for an included `member` that does not exist, or nil when it is skipped. Each member built
+    # is kept in `created` by its key, so a later forge before the save finds it, or drops it when membership no longer
+    # includes it. A member named by an id that is not one of the owner's is skipped with a warning, since LaForge does
+    # not create a record with a given id. A member named by a tombstone's key is skipped when `described` is false,
+    # since the key alone says nothing about the member. A member list can go on naming the key after the tombstone's
+    # exclusion stops counting. It is built when a source next lists it with its attributes. Any other is built by
+    # `build`, which can skip it too.
     def add(member, described:)
       return if config.tombstone?(member) && !described
 
@@ -655,7 +690,7 @@ module LaForge
       end
 
       record = build(member, described: described)
-      created[config.key_of(member)] = record if record && config.unsaved?(member)
+      created[config.key_of(member)] = record if record
       record
     end
 
@@ -683,17 +718,10 @@ module LaForge
     end
 
     # Forges each member the forge recorded pending items on or withdrew a source from, and each of `records` with an
-    # unsaved change to an expiry
+    # entry that newly counts as expired (see `newly_expired_entry?`)
     def forge_members(records)
-      (recorded_on + withdraw_from_members(records) + expiry_changed(records)).uniq.each(&:forge)
-    end
-
-    # Returns the members among `records` whose loaded entries include one with an unsaved change to its expiry. Entries
-    # that are not loaded have none.
-    def expiry_changed(records)
-      records.select do |record|
-        record.association(:data_entries).loaded? && record.data_entries.any?(&:will_save_change_to_expires_at?)
-      end
+      newly_expired = records.select { |record| TrackedAssociation.newly_expired_entry?(record) }
+      (recorded_on + withdraw_from_members(records) + newly_expired).uniq.each(&:forge)
     end
 
     # Withdraws each source whose member list excludes or withdrew a member from that member, for each saved one of
@@ -750,8 +778,8 @@ module LaForge
     end
 
     # Gives a tombstone to each member left in `existing`, which the forge removes, that a partial list excludes by an
-    # exclusion that has not expired. Every member list that has not expired names the member by the tombstone's key in
-    # place of its id. That includes inactive sources' member lists, so they still name it when the source is active
+    # exclusion that has not expired. Every member list, expired or not, names the member by the tombstone's key in place
+    # of its id. That includes inactive sources' member lists, so they still name it when the source is active
     # again. Each excluding member list keeps the tombstone.
     #
     # The member lists name the member by the tombstone's key rather than keep its id, because a new row can take a
@@ -767,7 +795,7 @@ module LaForge
         tombstone = { AssociationConfig::TOMBSTONE => SecureRandom.hex(8) }
         item = MemberList.tombstone_item(tombstone, tombstone_attributes(record), Time.current)
         all_member_lists.each do |entry, _|
-          next if entry.marked_for_destruction? || entry.expired?
+          next if entry.marked_for_destruction?
 
           list = MemberList.new(MemberList.new(entry.value).renamed(config, { key => tombstone }))
           tombstones = excluding.any? { |excluder, _| excluder.equal?(entry) } ? list.tombstones + [item] : list.tombstones
@@ -904,7 +932,7 @@ module LaForge
       @existing ||= config.identified_members_of(owner)
     end
 
-    # Returns the new members forges built and the owner has not saved yet, by placeholder key
+    # Returns the members forges built and the owner has not saved yet, by key
     def created
       @created ||= owner.laforge.pending_writes.created_members(config)
     end
@@ -935,6 +963,24 @@ module LaForge
 
     def association
       owner.association(config.name.to_sym)
+    end
+
+    # Preloads the entries of the saved `members` and, for each of their tracked associations, its members and their
+    # entries on the members the source has a member list for, so expiring issues no per-member query. An association
+    # already loaded is left as it is, with its unsaved changes.
+    def preload_for_expiry(members, source_id)
+      saved = members.reject(&:new_record?)
+      return if saved.empty?
+
+      preload(saved, :data_entries)
+      config.klass.laforge.associations.each_value do |nested|
+        listing = saved.select { |member| member.data_entries.any? { |entry| entry.source_id == source_id && entry.attribute_name == nested.name } }
+        preload(listing, nested.name.to_sym => :data_entries) if listing.any?
+      end
+    end
+
+    def preload(records, associations)
+      ::ActiveRecord::Associations::Preloader.new(records: records, associations: associations).call
     end
   end
 end

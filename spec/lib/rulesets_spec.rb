@@ -39,6 +39,17 @@ describe 'Rulesets' do
       expect(order_of(north_place).first).to eq([map_editor, :global, nil])
     end
 
+    it "lists an inactive source in a ruleset's precedence order with include_inactive:, for the model and for a record ranking by that ruleset" do
+      LaForge.ruleset_selector = :region
+      cadastre.update!(active: false)
+
+      expect(Place.precedence_order(attribute: :name, ruleset: 'north', include_inactive: true).first.values_at(:source, :level, :ruleset)).to eq([cadastre, :model_attribute, 'north'])
+      expect(Place.precedence_order(attribute: :name, ruleset: 'north').map { |item| item[:source] }).not_to include(cadastre)
+      expect(north_place.reload.precedence_order(attribute: :name, include_inactive: true).first.values_at(:source, :level, :ruleset)).to eq([cadastre, :model_attribute, 'north'])
+      expect(order_of(north_place).first).to eq([map_editor, :global, 'north'])
+      expect(forged_name(north_place)).to eq('From Map Editor')
+    end
+
     it 'chooses a ruleset with the app-wide selector, a method name or a Proc given the record' do
       LaForge.ruleset_selector = :region
       expect(forged_name(north_place)).to eq('From Cadastre')

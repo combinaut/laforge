@@ -61,8 +61,8 @@ module LaForge
     # :model or :global, or nil when it has none, and the precedence is that rule's, or nil with a nil level. With a
     # nil `attribute`, the levels are :record, :model and :global. The ruleset is the one ranked by, nil for the base
     # rules, at the :record_attribute and :record levels, or with a nil level. Raises for a blank `attribute:`, which
-    # names none. `include_inactive: true` lists the inactive sources too, each where it would rank if active, so a
-    # settings screen can still order them. Forging still leaves them out. `source.active` tells them apart.
+    # names none. With `include_inactive: true`, also returns the inactive sources, each where it would rank if active.
+    # Forging leaves them out either way, and `source.active` tells them apart.
     def precedence_order(attribute: nil, include_inactive: false)
       self.class.assert_attribute_named!(attribute, where: "#{record.class.name}#precedence_order", instead: Precedence::EVERY_ATTRIBUTE_ORDER) unless attribute.nil?
       # Not the last forge's resolver, so the ruleset and rules as they are now count

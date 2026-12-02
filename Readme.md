@@ -528,17 +528,22 @@ When the source's entries were expired rather than destroyed, they are still the
 
 #### When the expired source listed members
 
-Expiring a member list removes no member. A member only that member list named becomes a row no member list names, which forging leaves alone. The source's entries on each member its member list names are expired too, down every level, and a forge of the place before its save forges those members, so a member another source lists falls back to that source's values at the same forge. When the source records again, what its member list says about each member clears the expiry of the member's entries it records. So expire a source only from the importer that records it: another caller recording from the source, such as on a member directly, clears the expiry each time, and the member's values switch back and forth between runs. To remove the members the source alone listed, withdraw it instead (see [When a source stops listing members](#when-a-source-stops-listing-members)).
+Expiring a member list removes no member. A member only that member list included becomes a row no member list names, which forging leaves alone, and recording the source's member list again leaves it too (see [Expiring a member list](#expiring-a-member-list)). The source's entries on each member its member list names are expired too, down every level, and a forge of the place before its save forges those members, so a member another source lists falls back to that source's values at the same forge. Recording the source's member list again clears the expiry of each entry on a member that the recording writes. So expire a source only from the importer that records from it. Another caller recording from the source, such as on a member directly, clears the expiry each time, and the member's values switch back and forth between runs. To remove the members the source alone listed, withdraw it instead (see [When a source stops listing members](#when-a-source-stops-listing-members)).
 
 A new member that a forge built from the expired member list, and the owner has not saved, is not a row yet. The next forge finds no member list including it and drops it, so the owner's save does not create it. Saved before that forge, it is created with the source's entries on it expired.
 
-The owner's forge finds those members by their unsaved changes:
+The owner's forge finds those members by the unsaved changes to their entries' expiries:
 
 - **Each forge before the save forges them again**, since their expiries are still unsaved.
 - **Once the place is saved or reloaded**, each member takes the expiry at its own next forge, as any expired entry does. `LaForge::DataEntry.expiring(before:)` finds them.
-- **A loaded member with an unsaved change to an entry's expiry is forged with its owner**, whoever changed it.
+- **A loaded member with an entry that newly counts as expired is forged with its owner**, whoever expired it, and so is each member between it and the owner. A member whose entry has an expiry that has not passed, or one a recording cleared, is not.
+- **An expiry on a source that fires while recording on a loaded member directly** counts too, so the owner's forge forges that member and applies the recording's other values with it.
 
 `member_sources` leaves the expired member list out, as forging does, so `listed_by` no longer names its source. `source_values` returns what each source said, expired or not, so it still returns the members of the expired member list, for matching a returning source's rows to the members it listed before.
+
+##### When the source's member list left a member out just before the expiry
+
+A member the source's last member list left out before the expiry is removed at the save when a forge ran between that recording and the expiry, since that forge acted on the withdrawal. When none did, the member stays. Recording the source's member list again replaces the expired one without withdrawing the member, so it stays then too, and `unlisted_members` returns it.
 
 ### Inspecting where values came from
 
@@ -600,6 +605,7 @@ In a tracked association, an inactive source's member lists are left out too. Me
 An inactive source keeps its precedence rules, so a settings screen can still show it and let it be reordered for when it is active again. `precedence_order` leaves it out unless given `include_inactive: true`, which lists every inactive source where it would rank if active, with the level and precedence of its own rules. Tell them apart by `source.active`. Forging still leaves them out.
 
   ```ruby
+    Place.update_precedence_order([geocoder], attribute: :coordinates)
     geocoder.update!(active: false)
     place.precedence_order(attribute: :coordinates, include_inactive: true)
     # => [{ source: geocoder, level: :model_attribute, precedence: 1, ruleset: nil }, { source: map_editor, level: :global, precedence: 3, ruleset: nil }, ...]
@@ -730,7 +736,9 @@ Two values of an attribute match when they read the same once saved and loaded a
 
 #### Expiring a member list
 
-An expired member list counts as if it did not exist, exactly as an inactive source's member list, and nothing is removed because of the expiry itself. A member list recorded whole, as a complete or partial list, expires as a whole with the call's expiry. A member only it named becomes a row no member list names, which is left alone; a member another member list excludes, such as a complete list from a lower precedence source that leaves it out, is removed by the next forge, since the expired list no longer includes it. An expired exclusion or tombstone no longer stops lower precedence sources from adding the member back. What the member list says about members is recorded on them with the same expiry, so their attributes fall back with it.
+An expired member list stops counting, exactly as an inactive source's member list, and nothing is removed because of the expiry itself. A member list recorded whole, as a complete or partial list, expires as a whole with the call's expiry. A member only it included becomes a row no member list names, which forging leaves alone. A member another member list excludes, such as a complete list from a lower precedence source that leaves it out, is removed by the next forge, since the expired member list no longer includes it. An expired exclusion or tombstone no longer stops lower precedence sources from adding the member back. What the member list says about members is recorded on them with the same expiry, so their attributes fall back with it.
+
+The next recording from the source replaces the expired member list, whether it is a complete list, a partial list or an edit, and reads nothing from it. So it withdraws no member the expired member list included, and an edit starts a new partial list. A member only the expired member list included stays until the application removes it, and `unlisted_members` finds it (see [Inspecting associations](#inspecting-associations)).
 
 #### Expiring one member
 
@@ -816,6 +824,7 @@ When two records turn out to be the same, merge what LaForge holds for the dupli
 - **Attribute entries and per-record precedence rules** move to the survivor. Where both records have one for the same attribute and source, that's a conflict, and the function decides which is kept, unless only one of them has expired, in which case the one that still counts is kept. The other is destroyed.
 - **Members of tracked associations** move to the survivor with their ids and everything recorded on them. Where both records have a member with the same key, as two join rows naming the same category do, the survivor's row is kept, and the duplicate's row is merged into it the same way, forged, and destroyed. Where both have a has_one member with different keys, such as markers with different labels, the merge raises `ArgumentError` before anything moves, since the survivor can hold only one. Remove one of them, or give them the same key, then merge again. The same goes for one source's has_one lists on both records that name members with different keys, as before either record is forged.
 - **Each source's member lists** on the two records are combined, so the survivor's list names every member either named, and keeps both records' tombstones. Where the lists cover a member differently, the preferred member list's coverage of it is kept, which is the duplicate's for `merge` and the survivor's for `reverse_merge`.
+- **A duplicate's expired member list** adds nothing to the survivor's member list from the same source, so a member only that expired member list included is a row no member list names on the survivor.
 - **Not touched:** associations LaForge doesn't track, and the duplicate itself, which is left with no LaForge data for the application to archive or destroy.
 
 The result says what moved and what conflicted, as `{ entries_moved:, entries_conflicting: [{ attribute:, source:, kept: }], precedence_rules_moved:, precedence_rules_conflicting: [...], members_moved: { 'tenants' => [ids] }, members_merged: { 'place_categories' => [{ kept:, removed: }] } }`, where a conflict between both records' orders for every attribute has `attribute: ''`. Both records must be saved, of the same model, and have no unsaved entries or rules. The merge runs in a transaction and is saved immediately.
@@ -872,6 +881,8 @@ Tracking a `has_many` or `has_one` association is about which members (Rails' as
       laforged associations: { opening_hours: { key: :day } }
     end
   ```
+
+A forge removes a member that membership no longer includes, because a member list excludes it or withdrew it, the way assigning the collection without it would, following the association's `dependent:` option. So tracking an association declared with `dependent: :destroy` means a forge destroys a member no source includes any more, with everything recorded on it. With no `dependent:`, the row is detached by nullifying its foreign key, and kept. A row no member list names is never removed (see [When a source stops listing members](#when-a-source-stops-listing-members)).
 
 An association that takes no options is given by its name, alone or in a list. One that takes options is given as `{ name => options }`, and a list can hold both, as in `associations: [:marker, { tenants: { key: :external_id } }]`.
 
@@ -956,7 +967,7 @@ A form that adds a member often needs the record a forge creates for it, either 
     place.new_member(:tenants, 'draft-1').id             # the same tenant, now saved
   ```
 
-- A token is a non-blank String that identifies one new member among the association's new members on the owner, such as `SecureRandom.uuid` or a temporary id the client made unique. LaForge raises when another source's member list already names a new member by it. It cannot tell when one source uses the same token for two different members, so a row's position in a form is a poor one.
+- A token is a non-blank String that identifies one new member among the association's new members on the owner, such as `SecureRandom.uuid` or a temporary id the client made unique. LaForge raises when another source's member list already names a new member by it, whether or not that member list has expired. It cannot tell when one source uses the same token for two different members, so a row's position in a form is a poor one.
 - Recording the same token again before the save names the same new member, and creates no second one. A complete or partial list replaces what the earlier list said about it, and an edit adds to it, as for a member named by `id`.
 - `new_member` returns the same record after another forge, and after a save that fails validation, when nothing was saved and the token still identifies the member.
 - Once the owner is saved, its member lists name the member by `id`, and `new_member` on that owner goes on returning the saved record, so it works after `forge!` too. It returns nil once the owner is reloaded, or once a recording gives the same token to another new member.
@@ -1203,6 +1214,7 @@ The withdrawn keys exist because LaForge leaves alone rows that no member list h
     place.member_sources(:tenants, id: 7)
     # => { membership: map_editor, listed_by: [map_editor, business_directory], excluded_by: [],
     #      attributes: { 'name' => business_directory } }
+    place.unlisted_members(:tenants)     # => the saved tenants no member list that counts includes
     place.forge_diff['tenants']          # => { added: [...], removed: [...], changed: [...] }, and skipped: when any would be; a new member is added as its attributes
   ```
 
@@ -1212,6 +1224,13 @@ A member's own `data_source_keys` and `data_source?` count only the sources with
     tenant.withdraw_source(business_registry)
     listed_by = place.member_sources(:tenants, id: tenant.id)[:listed_by] - [business_registry]
     tenant.archive! if listed_by.empty? && tenant.data_entries.without_source(business_registry).empty?
+  ```
+
+A forge leaves alone the members no member list that counts includes. They are rows no member list has named, and members only an expired member list or an inactive source's member list included. `unlisted_members` returns them, and deletes nothing, so the importer decides what to do with them after its run, such as archiving them.
+
+  ```ruby
+    place.forge!
+    place.unlisted_members(:tenants).each(&:archive!)
   ```
 
 `spec/lib/association_importer_scenarios_spec.rb` walks through these cases over several import runs, and `spec/lib/association_capabilities_spec.rb` covers each capability.
