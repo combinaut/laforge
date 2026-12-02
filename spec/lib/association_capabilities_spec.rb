@@ -1480,9 +1480,30 @@ describe 'Association tracking capabilities' do
 
     it 'rejects tombstone_matcher: where it could never run, or is not callable', capability: 'C96' do
       matcher = ->(*) {}
-      expect { LaForge::AssociationConfig.new(Place, :place_categories, tombstone_matcher: matcher) }.to raise_error(ArgumentError, /Place#place_categories does not use a tombstone_matcher: its members are keyed by category_id, so an exclusion names something that outlasts the row. Remove tombstone_matcher:/)
       expect { LaForge::AssociationConfig.new(Place, :marker, tombstone_matcher: matcher) }.to raise_error(ArgumentError, /Place#marker does not use a tombstone_matcher: it is a has_one/)
       expect { LaForge::AssociationConfig.new(Place, :tenants, tombstone_matcher: :name) }.to raise_error(ArgumentError, /tombstone_matcher: must respond to call/)
+
+
+      # The key is derived, and compared with the primary key, when the config is resolved, at the first use of the model's tracked associations
+      joined = LaForge::AssociationConfig.new(Place, :place_categories, tombstone_matcher: matcher)
+      expect { joined.resolve! }.to raise_error(ArgumentError, /Place#place_categories does not use a tombstone_matcher: its members are keyed by category_id, so an exclusion names something that outlasts the row. Remove tombstone_matcher:/)
+      keyed = LaForge::AssociationConfig.new(Place, :tenants, key: :external_id, tombstone_matcher: matcher)
+      expect { keyed.resolve! }.to raise_error(ArgumentError, /Place#tenants does not use a tombstone_matcher: its members are keyed by external_id, so an exclusion names something that outlasts the row/)
+      expect(LaForge::AssociationConfig.new(Place, :tenants, key: :id, tombstone_matcher: matcher)).to be_primary_keyed
+    end
+
+    it 'takes tombstone_matcher: on a member whose primary key is also its foreign key, as keyed by primary key' do
+      stub_const('CategoryRecord', Class.new(ActiveRecord::Base))
+      CategoryRecord.table_name = 'place_categories'
+      CategoryRecord.primary_key = :category_id
+      CategoryRecord.belongs_to :place
+      CategoryRecord.belongs_to :category
+      stub_const('RecordedPlace', Class.new(ActiveRecord::Base))
+      RecordedPlace.table_name = 'places'
+      RecordedPlace.has_many :category_records, foreign_key: :place_id
+      RecordedPlace.laforged(associations: { category_records: { tombstone_matcher: ->(*) {} } })
+
+      expect(RecordedPlace.laforge.association(:category_records)).to have_attributes(key: ['category_id'], primary_keyed?: true)
     end
 
     it 'tells code that creates members itself which tombstone a new member would resolve to, raising when it cannot check', capability: 'C97' do
@@ -3704,6 +3725,40 @@ describe 'Association tracking capabilities' do
 
         expect { CompositePlace.laforged(associations: { tenants: {} }) }
           .to raise_error(ArgumentError, /CompositePlace#tenants links its members by a composite key \(primary_key: \[:id, :number\]\), which LaForge does not track. Track an association linked by one owner column/)
+
+        # The owner's own primary key is read from the database, so it is checked at the first use of its tracked associations
+        stub_const('CompositeKeyedPlace', Class.new(ActiveRecord::Base))
+        CompositeKeyedPlace.table_name = 'places'
+        CompositeKeyedPlace.primary_key = %i[name number]
+        CompositeKeyedPlace.has_many :tenants, as: :occupiable
+        CompositeKeyedPlace.laforged(associations: { tenants: { key: :external_id } })
+        expect { CompositeKeyedPlace.laforge.associations }
+          .to raise_error(ArgumentError, /CompositeKeyedPlace#tenants links its members by a composite key \(CompositeKeyedPlace's composite primary key\)/)
+      end
+
+      it 'raises at the first forge for a member with query_constraints and no key:, whose foreign keys are composite' do
+        stub_const('ConstrainedPlaceCategory', Class.new(ActiveRecord::Base))
+        ConstrainedPlaceCategory.table_name = 'place_categories'
+        ConstrainedPlaceCategory.query_constraints :place_id, :id
+        ConstrainedPlaceCategory.belongs_to :place
+        ConstrainedPlaceCategory.belongs_to :category
+        stub_const('ConstrainedPlace', Class.new(ActiveRecord::Base))
+        ConstrainedPlace.table_name = 'places'
+        ConstrainedPlace.has_many :constrained_place_categories, foreign_key: :place_id
+        ConstrainedPlace.laforged(associations: { constrained_place_categories: {} })
+
+        expect { ConstrainedPlace.laforge.associations }
+          .to raise_error(ArgumentError, /ConstrainedPlace#constrained_place_categories: ConstrainedPlaceCategory declares query_constraints, .* Declare key: on ConstrainedPlace's constrained_place_categories/)
+      end
+
+      it 'tracks an association linked by one owner column on an owner with query_constraints' do
+        stub_const('ConstrainedTenant', Class.new(ActiveRecord::Base))
+        ConstrainedTenant.table_name = 'tenants'
+        ConstrainedTenant.query_constraints :registration_number, :id
+        ConstrainedTenant.has_many :opening_hours, primary_key: :id, foreign_key: :tenant_id
+        ConstrainedTenant.laforged(associations: { opening_hours: { key: :day } })
+
+        expect(ConstrainedTenant.laforge.association(:opening_hours).key).to eq(['day'])
       end
     end
 
@@ -3949,10 +4004,14 @@ describe 'Association tracking capabilities' do
 
       expect(LaForge::AssociationConfig.new(Place, :place_categories, order_column: false).order_column).to be_nil
       expect(LaForge::AssociationConfig.new(Place, :place_categories).order_column).to eq('position')
-      expect { LaForge::AssociationConfig.new(Place, :place_categories, order_column: :rank) }
+      # Checked when the config is resolved, at the first use of the model's tracked associations, since the columns are read from the database
+      unknown = LaForge::AssociationConfig.new(Place, :place_categories, order_column: :rank)
+      expect { unknown.resolve! }
         .to raise_error(ArgumentError, /Place#place_categories order_column: "rank" is not a column of place_categories; name an integer column to write member order to, or pass false for none/)
-      expect { LaForge::AssociationConfig.new(Place, :parcel_links, order_column: :external_id) }.to raise_error(ArgumentError, /order_column: "external_id" is a string column/)
-      expect { LaForge::AssociationConfig.new(Place, :place_categories, order_column: :category_id) }
+      text = LaForge::AssociationConfig.new(Place, :parcel_links, order_column: :external_id)
+      expect { text.resolve! }.to raise_error(ArgumentError, /order_column: "external_id" is a string column/)
+      identifying = LaForge::AssociationConfig.new(Place, :place_categories, order_column: :category_id)
+      expect { identifying.resolve! }
         .to raise_error(ArgumentError, /order_column: "category_id" identifies the member or its owner, so writing order to it would change which record it is/)
     end
   end

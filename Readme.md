@@ -64,6 +64,22 @@ A concern can declare the models that include it laforged, and a model can then 
 
 Declare each association, attribute group and `match_by` attribute in one call only. `laforged` raises for a name an earlier call declared, and for a `ruleset_selector:` other than the one an earlier call declared, rather than letting the last call replace the others.
 
+### Checking declarations against the database
+
+`laforged` reads no database, so an app loads its models, and can create or migrate its database, before the database exists. A declaration that only the database or the member's class shows is wrong, such as an `order_column:` that is not an integer column or an owner with a composite primary key, raises at the first recording or forge on the model instead, even one that records or forges only attributes. `LaForge.verify_declarations!` runs those checks now, for every laforged model that is loaded, or for the models you pass, and raises one `LaForge::DeclarationError` listing each failure, with every error in its `errors`.
+
+```ruby
+# spec/laforge_declarations_spec.rb
+RSpec.describe 'laforged declarations' do
+  it 'are valid' do
+    Rails.application.eager_load!
+    LaForge.verify_declarations!
+  end
+end
+```
+
+LaForge never calls it itself. Call it from a spec after eager loading, as above, or from a deploy check after migrating, rather than from an initializer. Initializers also run for the tasks that create or migrate the database, and without eager loading no model is loaded yet.
+
 ## Upgrading
 
 If your Gemfile uses the old `laforge` gem name, change it to `combinaut_laforge`.
@@ -886,13 +902,15 @@ A forge removes a member that membership no longer includes, because a member li
 
 An association that takes no options is given by its name, alone or in a list. One that takes options is given as `{ name => options }`, and a list can hold both, as in `associations: [:marker, { tenants: { key: :external_id } }]`.
 
+Declaring a tracked association reads no database. It loads the member's class, unlike Rails' own macros, so the member model is laforged as soon as its owner is loaded. The key and the order column are derived, and `order_column:` checked, at the first recording or forge on the owner, or by `LaForge.verify_declarations!` (see [Checking declarations against the database](#checking-declarations-against-the-database)).
+
 `laforged` raises if the model already defines a method LaForge adds, such as `forge` or `source_values`, rather than replacing it without a word. A method meant to wrap LaForge's and call `super` is defined after `laforged`.
 
 Track the join association, not the `has_many :through` itself. `has_and_belongs_to_many` and `has_one :through` are not supported.
 
 #### When members point at a column other than the owner's id
 
-An association declared with `primary_key:`, such as `has_many :tenants, as: :occupiable, primary_key: :number`, links its members by that column, and LaForge builds, reads and merges members by it too. Declare the same `primary_key:` on the member's `belongs_to`, as Rails needs to keep the link when it saves the member. A composite key, from the owner's primary key, `primary_key:` or `query_constraints:`, is not supported, and `laforged` raises for it.
+An association declared with `primary_key:`, such as `has_many :tenants, as: :occupiable, primary_key: :number`, links its members by that column, and LaForge builds, reads and merges members by it too. Declare the same `primary_key:` on the member's `belongs_to`, as Rails needs to keep the link when it saves the member. LaForge does not track an association that links its members by a composite key. `laforged` raises when the association declares one with `primary_key:`, `query_constraints:` or `foreign_key:`. An owner with a composite primary key can't be laforged at all, since its entries point at it by one id, and the first recording or forge on it raises (see [Checking declarations against the database](#checking-declarations-against-the-database)).
 
 ### Recording a source's members
 
@@ -1075,7 +1093,7 @@ The matcher receives an unsaved member built from what a source provided, and an
 - **Each forge** checks the new members that member lists name against the tombstones, before membership is decided. A member a tombstone matches is decided as the excluded member, so the forge doesn't add it back when a source with a lower precedence than the excluding source's lists it, and does when one with a higher precedence lists it, which creates it and drops the tombstone.
 - **Code that creates members itself,** such as an importer that builds and saves a tenant rather than listing it on the place, asks before saving a new one. `LaForge.resolved_tombstone(tenant, source)` returns the tombstone that would decide the tenant's membership against `source` listing it, which is one that matches the tenant and whose source outranks `source`, or nil when there is none. It only reads, so the code decides whether to save the tenant. Other sources' member lists aren't weighed, so a higher precedence complete list can still exclude a tenant it returns nil for.
 - **A tombstone lasts** through the excluding source's later lists, until the source forgets it with `place.record_data_entries({ tenants: { forget: [tombstone] } }, map_editor, mode: :edit)`. Once forgotten, the member comes back, as a new member, only when a source lists it again with its attributes. The same applies once the exclusion expires or while the excluding source is inactive. Withdrawing the source drops its tombstones too.
-- **Associations that need no tombstones:** join rows and associations with `key:` name something that outlasts the row, so their exclusions hold already, and a has_one takes only complete lists. Declaring `tombstone_matcher:` on one raises.
+- **Associations that need no tombstones:** join rows and associations with `key:` name something that outlasts the row, so their exclusions hold already, and a has_one takes only complete lists. Declaring `tombstone_matcher:` on a has_one raises at once, and on join rows or with `key:` at the first recording or forge on the owner, once LaForge has derived the key and read the primary key.
 
 Excluding a member keyed by primary key without a `tombstone_matcher` raises `ArgumentError` when the exclusion is recorded, naming what to declare, since the forge would otherwise add the member back when the next import lists it. To have the forge add the member back, exclude it without a tombstone (see [Removing a member that sources can add back](#removing-a-member-that-sources-can-add-back)).
 

@@ -1,6 +1,6 @@
 # Schema and models for `association_capabilities_spec.rb` and `association_importer_scenarios_spec.rb`.
 #
-# `spec_helper.rb` calls `setup!` once the schema is defined, since `laforged` reads a model's columns when it is declared.
+# `spec_helper.rb` calls `setup!` once the schema is defined, so the models' tables exist before any example uses them.
 module AssociationCapabilities
   def self.setup!
     create_tables

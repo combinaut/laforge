@@ -27,6 +27,20 @@ module LaForge
     CLASS_API = [Precedence::CLASS_API, Inspection::CLASS_API].flatten.uniq.freeze
 
     class << self
+      # @api private
+      # Returns { name => AssociationConfig } as `laforged` declared them, which `associations` resolves. The alias holds
+      # for subclasses because Active Support 8.1, the gemspec's floor, defines a class attribute's reader once, here,
+      # reading a value each subclass sets apart.
+      alias_method :declared_associations, :associations
+
+      # Returns { name => AssociationConfig } for the model's tracked associations, each resolved (see
+      # `AssociationConfig#resolve!`). Recording, forging and inspecting all read them here, so the first recording or
+      # forge on the model raises for any of its tracked associations that only the database or the member's class
+      # shows is declared wrong, even when it records or forges only attributes.
+      def associations
+        declared_associations.each_value(&:resolve!)
+      end
+
       # Adds what a `laforged` call declares to what the earlier calls declared, on the model or on a model it inherits
       # from. `associations` is { name => AssociationConfig }, and the rest are as `laforged` takes them. The attribute
       # groups and `match_by` are checked against everything declared (see `LaForge::ActiveRecord.attribute_groups` and
@@ -37,11 +51,11 @@ module LaForge
       def declare(associations:, attribute_groups:, ruleset_selector:, match_by:)
         attribute_groups = attribute_groups.to_h
         match_by = match_by.to_h
-        assert_not_declared!(:associations, associations, self.associations)
+        assert_not_declared!(:associations, associations, declared_associations)
         assert_not_declared!(:attribute_groups, attribute_groups, self.attribute_groups)
         assert_not_declared!(:match_by, match_by, self.match_by)
         assert_same_ruleset_selector!(ruleset_selector)
-        associations = self.associations.merge(associations)
+        associations = declared_associations.merge(associations)
         groups = LaForge::ActiveRecord.attribute_groups(model, self.attribute_groups.merge(attribute_groups), associations.keys)
         match_values = LaForge::ActiveRecord.match_by(model, self.match_by.merge(match_by), associations.keys, groups)
 

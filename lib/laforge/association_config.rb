@@ -23,13 +23,19 @@ module LaForge
   #
   # Member order is written to `order_column:` when given, or else to the integer column the association scope orders
   # by, unless it identifies the member or its owner. `order_column: false` writes none.
+  #
+  # Declaring one reads no database, so a model loads before its database exists. `resolve!` derives the key and the
+  # order column, from the member's class, its columns and the primary keys, and raises for a declaration they show is
+  # wrong, such as an `order_column:` that is not an integer column. It runs at the first use of the model's tracked
+  # associations (see `Record.associations`), once the member's `belongs_to` associations are all declared, or when
+  # `LaForge.verify_declarations!` asks for it.
   class AssociationConfig
     # The field of a placeholder key, which names a new member until it has an id
     NEW_MEMBER = 'new'
     # The field of a tombstone's key, which names an excluded member whose row is gone
     TOMBSTONE = 'tombstone'
 
-    attr_reader :owner_class, :name, :reflection, :key, :order_column, :order_descending, :tombstone_matcher
+    attr_reader :owner_class, :name, :reflection, :tombstone_matcher
 
     def initialize(owner_class, name, key: nil, order_column: nil, tombstone_matcher: nil)
       @owner_class = owner_class
@@ -38,13 +44,44 @@ module LaForge
 
       raise ArgumentError, "#{owner_class.name} has no association named #{name}" unless reflection
       raise ArgumentError, "#{owner_class.name}##{name} must be a has_many or has_one without :through; track its join association instead" unless %i[has_many has_one].include?(reflection.macro) && !reflection.through_reflection?
-      assert_single_owner_key!
+      assert_no_composite_key_option!
+      assert_tombstone_matcher_declarable!(tombstone_matcher) if tombstone_matcher
 
-      @key = Array.wrap(key || derived_key.presence || (collection? ? klass.primary_key : nil)).map(&:to_s)
+      @key_option = key
+      @order_column_option = order_column
       @tombstone_matcher = tombstone_matcher
-      assert_tombstone_matcher_usable! if tombstone_matcher
+    end
 
-      @order_column, @order_descending = order_column.nil? ? derived_order_column : [given_order_column(order_column), false]
+    # Derives the key and the order column, once, and raises when the declaration is wrong in a way only the member's
+    # class, its columns or a primary key shows. Sets nothing when it raises, so the next call checks again. Returns the
+    # config.
+    def resolve!
+      return self if @key
+
+      assert_single_owner_key!
+      key = Array.wrap(@key_option || derived_key.presence || (collection? ? klass.primary_key : nil)).map(&:to_s)
+      assert_tombstone_matcher_keyed!(key) if tombstone_matcher
+      order_column, order_descending = @order_column_option.nil? ? derived_order_column(key) : [given_order_column(@order_column_option, key), false]
+      @order_column = order_column
+      @order_descending = order_descending
+      @key = key
+      self
+    end
+
+    # Returns the member's key columns (see above)
+    def key
+      resolve!
+      @key
+    end
+
+    def order_column
+      resolve!
+      @order_column
+    end
+
+    def order_descending
+      resolve!
+      @order_descending
     end
 
     def klass
@@ -406,32 +443,59 @@ module LaForge
                           "name a new member without one, or reassign the record outside LaForge first"
     end
 
-    def assert_tombstone_matcher_usable!
+    # Raises unless `tombstone_matcher` responds to call and the association is a has_many, which `resolve!` checks is
+    # keyed by primary key
+    def assert_tombstone_matcher_declarable!(tombstone_matcher)
       raise ArgumentError, "#{owner_class.name}##{name} tombstone_matcher: must respond to call, as a lambda does" unless tombstone_matcher.respond_to?(:call)
-      return if collection? && primary_keyed?
+      raise_unused_tombstone_matcher('it is a has_one, which takes complete lists, so nothing is explicitly excluded from it') unless collection?
+    end
 
-      reason =
-        if !collection? then 'it is a has_one, which takes complete lists, so nothing is explicitly excluded from it'
-        else "its members are keyed by #{key.join(', ')}, so an exclusion names something that outlasts the row"
-        end
+    # Raises unless `key` is the member's primary key
+    def assert_tombstone_matcher_keyed!(key)
+      return if key == [klass.primary_key]
+
+      raise_unused_tombstone_matcher("its members are keyed by #{key.join(', ')}, so an exclusion names something that outlasts the row")
+    end
+
+    def raise_unused_tombstone_matcher(reason)
       raise ArgumentError, "#{owner_class.name}##{name} does not use a tombstone_matcher: #{reason}. Remove tombstone_matcher:"
     end
 
-    # Raises when members point at the owner by several columns, through a composite primary key, `primary_key:` or
-    # `query_constraints:`
+    # Raises when the association declares several columns with `primary_key:`, `query_constraints:` or `foreign_key:`
+    def assert_no_composite_key_option!
+      option = composite_key_option
+      raise_composite_owner_key("#{option}: #{reflection.options[option].inspect}") if option
+    end
+
+    # Raises when members point at the owner by several columns, through a composite primary key, `query_constraints`,
+    # `primary_key:` or `foreign_key:`
     def assert_single_owner_key!
       return unless reflection.active_record_primary_key.is_a?(Array) || reflection.foreign_key.is_a?(Array)
 
-      option = %i[primary_key query_constraints foreign_key].find { |name| reflection.options[name].is_a?(Array) }
-      declared = option ? "#{option}: #{reflection.options[option].inspect}" : "#{owner_class.name}'s composite primary key"
+      option = composite_key_option
+      raise_composite_owner_key(option ? "#{option}: #{reflection.options[option].inspect}" : "#{owner_class.name}'s composite primary key")
+    end
+
+    def composite_key_option
+      %i[primary_key query_constraints foreign_key].find { |name| reflection.options[name].is_a?(Array) }
+    end
+
+    def raise_composite_owner_key(declared)
       raise ArgumentError, "#{owner_class.name}##{name} links its members by a composite key (#{declared}), which LaForge does not track. " \
                            'Track an association linked by one owner column, or save this one outside LaForge'
     end
 
     # Returns the foreign keys of the member's belongs_to associations other than the owner's, which key a join member.
-    # A polymorphic one adds its type column, since records of two models can share an id.
+    # A polymorphic one adds its type column, since records of two models can share an id. Raises for a member whose
+    # `query_constraints` make those foreign keys composite.
     def derived_key
-      references = klass.reflect_on_all_associations(:belongs_to).reject { |reference| reference.foreign_key.to_s == owner_foreign_key }
+      references = klass.reflect_on_all_associations(:belongs_to)
+      if references.any? { |reference| reference.foreign_key.is_a?(Array) }
+        raise ArgumentError, "#{owner_class.name}##{name}: #{klass.name} declares query_constraints, so its belongs_to foreign keys are composite and LaForge cannot derive a member key from them. " \
+                             "Declare key: on #{owner_class.name}'s #{name}, naming the columns that identify a member"
+      end
+
+      references = references.reject { |reference| reference.foreign_key.to_s == owner_foreign_key }
       references.flat_map { |reference| reference.polymorphic? ? [reference.foreign_key.to_s, reference.foreign_type.to_s] : [reference.foreign_key.to_s] }
     end
 
@@ -447,14 +511,14 @@ module LaForge
 
     # Returns the `order_column:` given, or nil for false. Raises unless it is an integer column of the member that does
     # not identify the member or its owner.
-    def given_order_column(column)
+    def given_order_column(column, key)
       return if column == false
 
       column = column.to_s
       where = "#{owner_class.name}##{name} order_column: #{column.inspect}"
       raise ArgumentError, "#{where} is not a column of #{klass.table_name}; name an integer column to write member order to, or pass false for none" unless klass.columns_hash.key?(column)
       raise ArgumentError, "#{where} is a #{klass.columns_hash[column].type} column; member order is written as an integer, so name an integer column" unless klass.columns_hash[column].type == :integer
-      raise ArgumentError, "#{where} identifies the member or its owner, so writing order to it would change which record it is; name another integer column" if identifying_columns.include?(column)
+      raise ArgumentError, "#{where} identifies the member or its owner, so writing order to it would change which record it is; name another integer column" if identifying_columns(key).include?(column)
 
       column
     end
@@ -462,7 +526,7 @@ module LaForge
     # Returns [column, descending] for the first integer column the association scope orders by that does not identify
     # the member or its owner, or nil. A scope that takes the owner, or orders by an expression such as `Arel.sql`,
     # gives none.
-    def derived_order_column
+    def derived_order_column(key)
       scope = reflection.scope
       return unless scope&.arity&.zero?
 
@@ -474,11 +538,11 @@ module LaForge
         end
       end
 
-      columns.find { |column, _| identifying_columns.exclude?(column) && klass.columns_hash[column]&.type == :integer }
+      columns.find { |column, _| identifying_columns(key).exclude?(column) && klass.columns_hash[column]&.type == :integer }
     end
 
-    # The member's primary key, key columns, and the columns pointing back at its owner
-    def identifying_columns
+    # The member's primary key, the columns of `key`, and the columns pointing back at its owner
+    def identifying_columns(key)
       key + [klass.primary_key, owner_foreign_key, owner_type_column].compact
     end
   end
