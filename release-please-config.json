@@ -4,6 +4,7 @@
   "packages": {
     ".": {
       "release-type": "ruby",
+      "versioning": "always-bump-minor",
       "component": "combinaut_laforge",
       "include-component-in-tag": false,
       "version-file": "lib/laforge/version.rb",
