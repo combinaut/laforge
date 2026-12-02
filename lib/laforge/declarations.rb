@@ -11,12 +11,13 @@ module LaForge
   end
 
   class << self
-    # Runs the checks `laforged` leaves to first use because they read the database, for `models`, or else for every
-    # laforged model that is loaded, so an application can raise their errors when it chooses, such as from a spec after
-    # eager loading or from a deploy check after migrating. Raises a `DeclarationError` listing what each failed check
-    # raised. Only `ArgumentError`, which the checks raise, is collected, so another error, such as one connecting to
-    # the database, passes straight through. Raises an `ArgumentError` for a model that is not laforged. LaForge never
-    # calls it itself.
+    # Runs the checks `laforged` leaves to first use, for `models`, or else for every laforged model that is loaded, so
+    # an application can raise their errors when it chooses, such as from a spec after eager loading or from a deploy
+    # check after migrating. They are the checks that read the database, and the check that a `skip_record_levels`
+    # method name names a public method of the model taking the attribute's name, which may be defined after `laforged`.
+    # Raises a `DeclarationError` listing what each failed check raised. Only `ArgumentError`, which the checks raise,
+    # is collected, so another error, such as one connecting to the database, passes straight through. Raises an
+    # `ArgumentError` for a model that is not laforged. LaForge never calls it itself.
     def verify_declarations!(*models)
       models.each do |model|
         next if model.is_a?(Class) && model.include?(ActiveRecord::Model)
@@ -42,6 +43,7 @@ module LaForge
     def declaration_errors(model)
       checks = model.laforge.declared_associations.each_value.map { |config| -> { config.resolve! } }
       checks += model.laforge.match_by.each_key.map { |attribute| -> { ValueMatcher.assert_attribute!(model, attribute) } }
+      checks << -> { LaForge.assert_skip_record_levels_method!(model) }
       checks.filter_map do |check|
         check.call
         nil

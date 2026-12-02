@@ -15,9 +15,10 @@ module LaForge
     # - associations: { name => AssociationConfig } for its tracked associations
     # - attribute_groups: { group name => [attribute names] }
     # - ruleset_selector: its own ruleset selector (see Rulesets)
+    # - skip_record_levels: its own setting for which records' own rules are skipped (see `LaForge.skip_record_levels`)
     # - match_by: { attribute name => proc giving a value's match value } (see ValueMatcher)
     # - value_matchers: { attribute name => ValueMatcher }, filled as matchers are first used
-    class_attribute :model, :associations, :attribute_groups, :ruleset_selector, :match_by, :value_matchers, instance_writer: false, instance_predicate: false
+    class_attribute :model, :associations, :attribute_groups, :ruleset_selector, :skip_record_levels, :match_by, :value_matchers, instance_writer: false, instance_predicate: false
     self.associations = {}
     self.attribute_groups = {}
     self.match_by = {}
@@ -44,17 +45,18 @@ module LaForge
       # Adds what a `laforged` call declares to what the earlier calls declared, on the model or on a model it inherits
       # from. `associations` is { name => AssociationConfig }, and the rest are as `laforged` takes them. The attribute
       # groups and `match_by` are checked against everything declared (see `LaForge::ActiveRecord.attribute_groups` and
-      # `.match_by`). Raises for a name an earlier call declared, and for a ruleset selector other than an earlier
-      # call's, and then declares nothing. A subclass's call adds to what its parent had declared by then, so what the
-      # parent declares afterwards does not reach that subclass. The writers are private, so no caller replaces what
-      # another declared.
-      def declare(associations:, attribute_groups:, ruleset_selector:, match_by:)
+      # `.match_by`). Raises for a name an earlier call declared, and for a ruleset selector or `skip_record_levels`
+      # other than an earlier call's, and then declares nothing. A subclass's call adds to what its parent had declared
+      # by then, so what the parent declares afterwards does not reach that subclass. The writers are private, so no
+      # caller replaces what another declared.
+      def declare(associations:, attribute_groups:, ruleset_selector:, skip_record_levels:, match_by:)
         attribute_groups = attribute_groups.to_h
         match_by = match_by.to_h
         assert_not_declared!(:associations, associations, declared_associations)
         assert_not_declared!(:attribute_groups, attribute_groups, self.attribute_groups)
         assert_not_declared!(:match_by, match_by, self.match_by)
-        assert_same_ruleset_selector!(ruleset_selector)
+        assert_same_setting!(:ruleset_selector, ruleset_selector, 'ruleset selector')
+        assert_same_setting!(:skip_record_levels, skip_record_levels, 'skip_record_levels setting')
         associations = declared_associations.merge(associations)
         groups = LaForge::ActiveRecord.attribute_groups(model, self.attribute_groups.merge(attribute_groups), associations.keys)
         match_values = LaForge::ActiveRecord.match_by(model, self.match_by.merge(match_by), associations.keys, groups)
@@ -62,6 +64,7 @@ module LaForge
         self.associations = associations
         self.attribute_groups = groups
         self.ruleset_selector = ruleset_selector unless ruleset_selector.nil?
+        self.skip_record_levels = skip_record_levels unless skip_record_levels.nil?
         self.match_by = match_values
         self.value_matchers = {}
       end
@@ -86,7 +89,7 @@ module LaForge
       end
       alias to_s inspect
 
-      private :associations=, :attribute_groups=, :ruleset_selector=, :match_by=, :value_matchers=
+      private :associations=, :attribute_groups=, :ruleset_selector=, :skip_record_levels=, :match_by=, :value_matchers=
 
       private
 
@@ -100,14 +103,15 @@ module LaForge
                              "Declare #{names.one? ? names.first : 'each'} in one call only"
       end
 
-      # Raises when a `laforged` call gives a ruleset selector other than the one the earlier calls declared. Two procs
-      # are the same selector only when they are the same object.
-      def assert_same_ruleset_selector!(selector)
-        earlier = ruleset_selector
-        return if selector.nil? || earlier.nil? || selector == earlier
+      # Raises when a `laforged` call gives `option`, a setting such as the ruleset selector, a value other than the one
+      # the earlier calls declared. `described` names the setting in the error. Two procs are the same setting only when
+      # they are the same object.
+      def assert_same_setting!(option, value, described)
+        earlier = public_send(option)
+        return if value.nil? || earlier.nil? || value == earlier
 
-        raise ArgumentError, "#{model.name} `laforged ruleset_selector:` is #{selector.inspect}, but #{earlier_call} declared #{earlier.inspect}. " \
-                             "Declare #{model.name}'s ruleset selector in one call only"
+        raise ArgumentError, "#{model.name} `laforged #{option}:` is #{value.inspect}, but #{earlier_call} declared #{earlier.inspect}. " \
+                             "Declare #{model.name}'s #{described} in one call only"
       end
 
       # Returns the words an error uses for the `laforged` calls made before the one that raises

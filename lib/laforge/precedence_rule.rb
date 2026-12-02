@@ -10,7 +10,8 @@ module LaForge
   #
   # The first two levels are a record's own rules, and the next two a model's model-wide rules. A value's effective
   # precedence is that of the most specific rule for its record, attribute and source. `LEVELS` names the levels in
-  # this order.
+  # this order. A record's own rules are skipped for an attribute where `LaForge.skip_record_levels?` says so, though
+  # they stay stored.
   #
   # Sources rank by level first. A source with a rule at a more specific level outranks every source whose most specific
   # rule is less specific, precedences are compared only within a level, and global precedence breaks a tie. A
@@ -112,7 +113,8 @@ module LaForge
     # Used to rank a source's value for one attribute of a record. It reads a model's model-wide rules and the global
     # rules once, through `PrecedenceCache`, and takes a record's own rules from its in-memory association, so unsaved
     # rules count, and rules marked for destruction or expired do not. The model-wide and global rules are those of the
-    # ruleset given when it is in use, and the base rules otherwise.
+    # ruleset given when it is in use, and the base rules otherwise. It checks a Symbol `skip_record_levels` names when
+    # made, as at each forge of a record, so `rank` asks the setting unchecked.
     class Resolver
       # The ruleset it ranks by, or nil when it ranks by the base rules
       attr_reader :ruleset
@@ -120,6 +122,7 @@ module LaForge
       def initialize(model, ruleset: nil)
         @model = model
         @groups = model.respond_to?(:laforge) ? model.laforge : nil
+        LaForge.assert_skip_record_levels_method!(model) if @groups
         @ruleset = ruleset if ruleset.present? && PrecedenceRule.ruleset_in_use?(ruleset)
         stored = @ruleset || BASE
         type = PrecedenceRule.model_type(model)
@@ -131,13 +134,16 @@ module LaForge
       # the same attribute and record. It holds a precedence for each of `LEVELS`, in order: the global level's is the
       # source's global precedence, the level of the source's most specific other rule has that rule's, and the rest
       # `-Float::INFINITY`. A source with only a model-wide rule of 3 and a global precedence of 7 ranks
-      # `[-Infinity, -Infinity, -Infinity, 3, 7]`. A nil `record` has no rules of its own. For `ANY_ATTRIBUTE`, the
-      # rules for every attribute are the only ones, so the levels for one attribute stay empty.
+      # `[-Infinity, -Infinity, -Infinity, 3, 7]`. A nil `record` has no rules of its own. A record's own rules are
+      # skipped where `LaForge.skip_record_levels?` says so, which is asked only when the record has one for the
+      # attribute and source, and at each call, as the answer can change between forges. For `ANY_ATTRIBUTE`, the
+      # rules for every attribute are the only ones, so the levels for one attribute stay empty and nothing is asked.
       def rank(record, attribute_name, source_id)
         attribute_name = rule_name(attribute_name)
         one_attribute = attribute_name != ANY_ATTRIBUTE
-        rules = { record_attribute: (record_rule(record, attribute_name, source_id) if one_attribute), record: record_rule(record, ANY_ATTRIBUTE, source_id),
-                  model_attribute: (@model_rules[[ANY_ID, attribute_name, source_id]] if one_attribute), model: @model_rules[[ANY_ID, ANY_ATTRIBUTE, source_id]] }
+        own = { record_attribute: (record_rule(record, attribute_name, source_id) if one_attribute), record: record_rule(record, ANY_ATTRIBUTE, source_id) }
+        own = {} if own.values.any? && one_attribute && LaForge.skip_record_levels?(record, attribute_name)
+        rules = { **own, model_attribute: (@model_rules[[ANY_ID, attribute_name, source_id]] if one_attribute), model: @model_rules[[ANY_ID, ANY_ATTRIBUTE, source_id]] }
         specific = LEVELS.find { |level| rules[level] }
         LEVELS.map { |level| level == :global ? global_precedence(source_id) : (level == specific ? rules[level] : -Float::INFINITY) }
       end

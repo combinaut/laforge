@@ -675,6 +675,73 @@ describe 'Association tracking capabilities' do
       expect(place.precedence_rules.sole.expired?).to be(true)
     end
 
+    context 'where a model skips the record levels' do
+      around do |example|
+        example.run
+      ensure
+        LaForge.skip_record_levels = nil
+      end
+
+      # The names whose record levels a place skips
+      let(:skipped) { Set.new }
+      let(:place) { SkippingPlace.create!(name: 'Harbor Building') }
+
+      before do
+        names = skipped
+        stub_const('SkippingPlace', Class.new(Place))
+        SkippingPlace.laforged(skip_record_levels: ->(_place, attribute_name) { names.include?(attribute_name) })
+      end
+
+      it "decides membership by the model-wide and global rules where the owner's model skips its record levels for the association", capability: 'C313' do
+        place.record_data_entries({ place_categories: categories(cafe) }, low, precedence: 50)
+        place.record_data_entries({ place_categories: categories(florist) }, high)
+        place.update_precedence_order([low])
+        place.forge!
+        expect(categories_of(place)).to eq([cafe])
+        expect(place.member_sources(:place_categories, category_id: cafe.id)).to include(membership: low)
+
+        skipped << 'place_categories'
+        place.forge!
+
+        expect(categories_of(place)).to eq([florist])
+        expect(place.member_sources(:place_categories, category_id: florist.id)).to include(membership: high)
+        expect(place.precedence_order(attribute: :place_categories).first.values_at(:source, :level)).to eq([high, :global])
+        expect(place.source_precedences).to eq('place_categories' => { low => 50 }, '' => { low => 1 })
+      end
+
+      it "ranks a member's own attributes by the member's model, so the owner's skip for the association does not reach the precedence a recording gave its members", capability: 'C314' do
+        place.record_data_entries({ tenants: [tenant('T-1', name: 'From Low', unit: '1A')] }, low, precedence: 50)
+        place.forge!
+        corner_cafe = place.tenants.sole
+        corner_cafe.record_data_entries({ name: 'From High', unit: '2B' }, high)
+        skipped << 'tenants'
+        corner_cafe.forge!
+        expect(corner_cafe.reload).to have_attributes(name: 'From Low', unit: '1A')
+
+        LaForge.skip_record_levels = ->(record, attribute_name) { record.is_a?(Tenant) && attribute_name == 'name' }
+        corner_cafe.forge!
+
+        expect(corner_cafe.reload).to have_attributes(name: 'From High', unit: '1A')
+        expect(corner_cafe.source_precedences).to include('name' => { low => 50 }, 'unit' => { low => 50 })
+      end
+    end
+
+    it "asks at most twice per member list a forge ranks, for an owner with several rules", capability: 'C316' do
+      asked = []
+      LaForge.skip_record_levels = ->(record, attribute_name) { asked << attribute_name if record.is_a?(Place); false }
+      place = Place.create!(name: 'Harbor Building')
+      place.record_data_entries({ place_categories: categories(cafe) }, low, precedence: 50)
+      place.record_data_entries({ place_categories: categories(florist) }, high)
+      place.update_precedence_order([low])
+      place.forge!
+
+      expect(categories_of(place)).to eq([cafe])
+      expect(asked.uniq).to eq(['place_categories'])
+      expect(asked.size).to be <= 2 * place.data_entries.size
+    ensure
+      LaForge.skip_record_levels = nil
+    end
+
     it 'breaks precedence ties deterministically, regardless of the order entries were recorded in', capability: 'C44' do
       first = Place.create!(name: 'First')
       second = Place.create!(name: 'Second')
@@ -1462,6 +1529,26 @@ describe 'Association tracking capabilities' do
 
       expect(place.new_member(:tenants, 'draft-1')).to eq(Tenant.find_by!(name: 'Corner Café'))
       expect(place.reload.tenants.pluck(:name)).to contain_exactly('Corner Café', 'Harbor Books')
+    end
+
+    it "leaves the owner's order out of whether a source outranks another's tombstone where the owner's record levels are skipped", capability: 'C315' do
+      exclude_corner_cafe # top's tombstone
+      place.reload.update_precedence_order([high])
+      place.save!
+      expect(LaForge.resolved_tombstone(place.tenants.build(name: 'Corner Café'), high)).to be_nil
+      place.reload
+
+      LaForge.skip_record_levels = ->(record, attribute_name) { record.is_a?(Place) && attribute_name == 'tenants' }
+      expect(LaForge.resolved_tombstone(place.tenants.build(name: 'Corner Café'), high)).to have_attributes(source: top)
+      place.reload
+      place.record_data_entries({ tenants: { include: [{ new: 'draft-1', name: 'Corner Café' }] } }, high, mode: :edit)
+      expect(place.forge_diff['tenants']).to include(added: [])
+      place.forge!
+
+      expect(place.new_member(:tenants, 'draft-1')).to be_nil
+      expect(place.reload.tenants.pluck(:name)).to eq(['Harbor Books'])
+    ensure
+      LaForge.skip_record_levels = nil
     end
 
     it 'raises, saying what to declare, for an exclusion that could not outlast its row', capability: 'C95' do
