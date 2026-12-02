@@ -22,14 +22,7 @@ describe 'forge_diff through setters' do
     end
   end
 
-  before do
-    AssociationCapabilities.reset!
-    ActiveRecord::Base.connection.execute('DELETE FROM listed_tenants')
-    LaForge::PrecedenceRule.where.not(ruleset: LaForge::PrecedenceRule::BASE).delete_all
-    define_tenant
-  end
-
-  after { LaForge::PrecedenceRule.where.not(ruleset: LaForge::PrecedenceRule::BASE).delete_all }
+  before { define_tenant }
 
   let(:low) { LaForge::DataSource.create!(key: 'low', precedence: 11) }
   let(:high) { LaForge::DataSource.create!(key: 'high', precedence: 12) }

@@ -2,7 +2,7 @@ require 'spec_helper'
 
 describe LaForge::DataSource do
   describe '::normalize_source_id' do
-    let!(:data_source) { described_class.find_or_create_by!(key: "channel_2") { |source| source.precedence = 7 } }
+    let!(:data_source) { described_class.create!(key: "channel_2", precedence: 7) }
 
     it 'resolves a key containing a digit by key' do
       expect(described_class.normalize_source_id("channel_2")).to eq(data_source.id)
@@ -58,11 +58,9 @@ describe LaForge::DataSource do
   end
 
   it 'has a unique index on key, for a source saved without validation' do
-    described_class.find_or_create_by!(key: 'cadastre') { |source| source.precedence = 7 }
+    described_class.create!(key: 'cadastre', precedence: 7)
 
     expect { described_class.new(key: 'Cadastre').save!(validate: false) }.to raise_exception(ActiveRecord::RecordNotUnique)
-  ensure
-    described_class.where(key: 'cadastre').delete_all
   end
 
   describe 'without the key column' do

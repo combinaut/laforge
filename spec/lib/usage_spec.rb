@@ -3,13 +3,6 @@ require 'spec_helper'
 # Common ways of using LaForge to merge several data sources into one record, one group per intention. Association
 # assignment by importers is in `association_importer_scenarios_spec.rb`.
 describe 'Usage' do
-  # Runs before the sources below are created
-  before do
-    LaForge::DataEntry.delete_all
-    LaForge::PrecedenceRule.where.not(record_type: LaForge::PrecedenceRule::ANY_TYPE).delete_all
-    LaForge::DataSource.where(key: ['cadastre', 'business_directory', 'map_editor', 'geocoder']).delete_all
-  end
-
   # Two importers and a map editor whose edits outrank both
   let!(:cadastre) { LaForge::DataSource.create!(key: 'cadastre', precedence: 31) }
   let!(:business_directory) { LaForge::DataSource.create!(key: 'business_directory', precedence: 32) }
@@ -850,8 +843,6 @@ describe 'Usage' do
         expect(ranked(record.precedence_order(attribute: :name, include_inactive: true), ours + no_precedence))
           .to eq([[map_editor, :global, 33], [business_directory, :global, 32], [cadastre, :global, 31], *no_precedence.map { |source| [source, nil, nil] }])
         expect(ranked(record.precedence_order(attribute: :name), ours + no_precedence).last).to eq([no_precedence[1], nil, nil])
-      ensure
-        LaForge::DataSource.where(id: no_precedence).destroy_all if no_precedence
       end
     end
 
@@ -1034,20 +1025,15 @@ describe 'Usage' do
       LaForge::PrecedenceRule.global.where(source_id: cadastre.id).delete_all
 
       expect(ActiveRecordMock.precedence_order.last).to include(source: cadastre, level: nil, precedence: nil)
-    ensure
-      cadastre.update!(precedence: 31) # specs in other files expect every source to have a global precedence
     end
 
     it 'sets the global order, renumbering every source and keeping those it leaves out below, in their order' do
-      ActiveRecord::Base.transaction do
-        LaForge.update_precedence_order([cadastre, map_editor])
+      LaForge.update_precedence_order([cadastre, map_editor])
 
-        ranked = LaForge::DataSource.by_precedence.to_a
-        expect(ranked.first(3)).to eq([cadastre, map_editor, business_directory])
-        expect(ranked.map(&:precedence)).to eq((1..ranked.size).to_a.reverse)
-        expect(record.reload.forge_attributes).to include('name' => 'From Cadastre')
-        raise ActiveRecord::Rollback # leave the other specs' sources as they were
-      end
+      ranked = LaForge::DataSource.by_precedence.to_a
+      expect(ranked.first(3)).to eq([cadastre, map_editor, business_directory])
+      expect(ranked.map(&:precedence)).to eq((1..ranked.size).to_a.reverse)
+      expect(record.reload.forge_attributes).to include('name' => 'From Cadastre')
     end
 
     it 'lists the records that have an order of their own' do
@@ -2396,8 +2382,6 @@ describe 'Usage' do
       expect(LaForge::DataSource.find_by_key(:geocoder)).to eq(geocoder)
       expect(LaForge::DataSource.where(key: :geocoder)).to eq([geocoder])
       expect(LaForge::DataSource.new(key: 'Geocoder', precedence: 35)).not_to be_valid
-    ensure
-      LaForge::DataSource.where(key: 'geocoder').delete_all
     end
 
     describe 'with keys given as Symbols' do

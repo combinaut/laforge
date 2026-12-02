@@ -2,12 +2,6 @@ require 'spec_helper'
 
 # What a forge does when a writer of the record raises for the value it is assigned
 describe 'Writers that raise during a forge' do
-  before do
-    LaForge::DataEntry.delete_all
-    LaForge::PrecedenceRule.where.not(record_type: LaForge::PrecedenceRule::ANY_TYPE).delete_all
-    LaForge::DataSource.where(key: ['cadastre', 'business_directory']).delete_all
-  end
-
   let!(:cadastre) { LaForge::DataSource.create!(key: 'cadastre', precedence: 31) }
   let!(:business_directory) { LaForge::DataSource.create!(key: 'business_directory', precedence: 32) }
 
