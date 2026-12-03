@@ -88,7 +88,7 @@ Upgrade in order, oldest first. From 0.0.1.alpha, follow [Upgrading from 0.0.1.a
 
 ### Upgrading from 1.1
 
-1. Save the record after `withdraw_source`. It used to destroy the source's entries and save its withdrawn member lists at once. It now marks them for destruction and waits for the record's save, so a call that is never followed by a save now changes nothing. Forge and save with `forge! { record.withdraw_source(source) }`, or save the record, as with `remove_data_entries`. To keep the source's entries, expired, expire the source instead (see [When a source stops providing a record](#when-a-source-stops-providing-a-record)).
+1. Save the record after `withdraw_source`. It used to destroy the source's entries and save its withdrawn member lists at once. It now marks them for destruction and waits for the record's save, so a call that is never followed by a save now changes nothing. Forge and save with `forge! { record.withdraw_source(source) }`, or save the record, as with `remove_data_entries`. To return the values no other source provides to their defaults, expire the source with `clear: true` instead (see [When a source stops providing a record](#when-a-source-stops-providing-a-record)).
 
 2. Check the precedence of sources you create while rulesets are in use. A source created while rulesets are in use takes the precedence it is given in every ruleset, as in the base rules, rather than a place below each ruleset's lowest. Creating one now fails validation when another source holds that precedence in a ruleset. Pass a precedence that is free in every ruleset, or first move that source with `LaForge.update_source_precedence(..., ruleset:)` or reorder the ruleset with `LaForge.update_precedence_order(..., ruleset:)` (see [When the precedence is taken in a ruleset](#when-the-precedence-is-taken-in-a-ruleset)).
 
@@ -528,19 +528,49 @@ To keep the map editor on top while the cadastre outranks the other importers on
 Choose what the record keeps of what the source provided. Either way, every attribute another source provides falls back to that source.
 
 - **Keep:** `expire_data_entries` keeps the source's entries, expired, so they stop counting but stay readable, and each attribute no other source provides keeps its value. A returning source's value is compared with what it provided before, as for any change.
+- **Clear:** `expire_data_entries` with `clear: true` does the same, and also returns each attribute no other source provides to its default, the value it would have if no source had ever provided it.
 - **Stop tracking:** `withdraw_source` destroys the source's entries, and each attribute no other source provides keeps its value. What a returning source provides is recorded as first entries.
 
   ```ruby
-    place.forge! { place.expire_data_entries(business_directory) }  # keep
-    place.forge! { place.withdraw_source(business_directory) }      # stop tracking
+    place.forge! { place.expire_data_entries(business_directory) }               # keep
+    place.forge! { place.expire_data_entries(business_directory, clear: true) }  # clear
+    place.forge! { place.withdraw_source(business_directory) }                   # stop tracking
   ```
 
-Each call changes the record in memory, and the record's save writes it, so calling, forging and saving take one save. Both also reach the source's member lists (see [When a source stops listing members](#when-a-source-stops-listing-members)). To destroy the source's entries without a forge, so every attribute keeps its value, use `remove_data_entries`.
+Each call changes the record in memory, and the record's save writes it, so calling, forging and saving take one save. Each also reaches the source's member lists (see [When a source stops listing members](#when-a-source-stops-listing-members)). To destroy the source's entries without a forge, so every attribute keeps its value, use `remove_data_entries`.
 
-Expiring leaves the entries out of forging as an entry whose expiry has fired is left out (see [Expiring a change](#expiring-a-change)), and recording from the source again clears the expiry. An entry that has already expired keeps its time, so an import can expire the records missing from every run. Pass `attributes:` to expire only some, and the rest of their groups.
+Expiring leaves the entries out of forging as an entry whose expiry has fired is left out (see [Expiring a change](#expiring-a-change)), and recording from the source again clears the expiry. An entry that has already expired keeps its time, so an import can expire the records missing from every run, and `clear: true` still reaches it, so values kept earlier can be returned to their defaults later. Pass `attributes:` to expire only some, and the rest of their groups.
 
   ```ruby
     place.forge! { place.expire_data_entries(business_directory, attributes: %i[name phone_number]) }
+  ```
+
+#### When the values should return to their defaults
+
+`clear: true` is done by the call itself, not by the forge. The call assigns each attribute it expired an entry for its default, through the attribute's writer, when no entry that counts provides it any more, from any source. Expired entries and inactive sources' entries don't count, as in every forge. An attribute another source still provides is left to the forge, which falls back to that source. An attribute group is returned to its defaults as a whole, or left to the forge as a whole.
+
+The default is the attribute's column default, or the default declared with the attributes API, evaluated as for a new record, and nil for an attribute with neither, such as one with a writer and no column. So a nullable `listed` column with a default of true goes back to true.
+
+The call returns what it changed, by record, with the default each attribute took, leaving out one that already had its default. Without `clear: true` it returns nil.
+
+  ```ruby
+    place.expire_data_entries(business_directory, clear: true)
+    # => { place => { 'phone_number' => nil, 'listed' => true } }
+  ```
+
+The records in what it returns are the instances the call changed, the record and its members as loaded from it, so each one's `changes` show the defaults.
+
+The defaults are ordinary unsaved changes on the record, so `place.changes` shows them and `forge_diff` does not, as the forge has nothing left to change for them. Call it inside `forge!`, as above. An attribute another source provides is left to the forge, so a save without a forge would write the defaults while that attribute keeps the expired source's value until a later forge. A value recorded from another source after the call, in the same `forge!` block, is forged as usual, and a value recorded again from the expired source comes back on its kept entry. An override waiting on that source keeps waiting, since the source returned.
+
+#### When the default leaves the record invalid
+
+The call returns the attributes to their defaults whole, so the result follows what the sources provide, rather than a mix of some values returned to their defaults and others kept so the record stays valid. A writer that raises for a default raises in a `WriterError` once the call has assigned the others on that record, as a forge does. The call stops at that record: the records and members it had not reached are neither expired nor returned to their defaults, and the ones before keep their changes in memory, so reload the record before calling again. A record the defaults leave invalid, by a validation or a NOT NULL column with no default, fails at the save. `forge!` then saves nothing, so the source's entries stay as they were, and the application can report the record.
+
+To keep an attribute's value when no source provides it, save an explicit value outside the forge. To save an explicit value, remove the entries outside `forge!` and save the value. The entries are deleted on save without the attribute being forged. On a member, save it before its owner's next forge, which would forge the member, as it forges a loaded member with entries marked for destruction.
+
+  ```ruby
+    place.remove_data_entries(attribute_names: :listed, sources: business_directory)
+    place.update!(listed: false)
   ```
 
 #### When the source provides nil
@@ -837,7 +867,7 @@ Each data entry saved new, or with its value or its expiry changed, and each one
 
 The event fires once the write is committed, and not at all if the transaction rolls back, so a subscriber can enqueue a job, notify someone, or update another store without acting on a change that never happened. A write outside an explicit transaction is committed, and published, as it is saved. Each payload is taken when its write is made, so `value_was` and the expiry are right when one transaction saves an entry more than once.
 
-The payload carries the entry's expiry, so recording the same value again with a new or cleared expiry publishes too. Nothing is published when a change expires by time; the event that recorded it already said when it would (see [Expiring a change](#expiring-a-change)).
+The payload carries the entry's expiry, so recording the same value again with a new or cleared expiry publishes too. A call with `clear: true` publishes nothing for the attributes it returns to their defaults; the source's entries publish as they are expired. Nothing is published when a change expires by time; the event that recorded it already said when it would (see [Expiring a change](#expiring-a-change)).
 
 Writes that skip callbacks publish nothing. These are `LaForge.merge` moving entries between records, and rows removed by database cascades, such as when a source is deleted.
 
@@ -1216,7 +1246,11 @@ When values from a source are recorded on a member directly and a complete list 
 When an import no longer provides a record at all, the same choices apply to its member lists (see [When a source stops providing a record](#when-a-source-stops-providing-a-record)):
 
 - **The entries:** `expire_data_entries` expires the source's member lists and its entries on the members they name, down every level, and removes no member (see [When the expired source listed members](#when-the-expired-source-listed-members)). `withdraw_source` destroys the source's entries and withdraws every member it listed, without loading them, so the next forge removes the members no other source includes, and withdraws the source from the others, down every level. The owner's save deletes the source's entries on those members in one statement.
-- **An attribute no other source provides, on the members:** it keeps its value.
+- **An attribute no other source provides, on the members:** it keeps its value. With `clear: true`, `expire_data_entries` loads the members its member lists name and returns it to its default on each, down every level, listing each member in what it returns.
+
+  ```ruby
+    place.forge! { place.expire_data_entries(business_directory, clear: true) }
+  ```
 
 To leave the association as it is, destroy the source's entries with `remove_data_entries` instead. The members the source added stay, as attribute values stay when their entries are destroyed, and are treated from then on as rows no member list has named, which every member list leaves alone.
 
@@ -1224,17 +1258,18 @@ A returning source's rows can't be matched to the members by what it provided be
 
 #### When a source stops providing some members
 
-`expire_members` and `withdraw_members` make the same choices for chosen members of one tracked association, from the owner, and leave the source's other members as they are. Members are given as records, key hashes or tombstones, checked as a member list checks them.
+`expire_members` and `withdraw_members` make the same choices for chosen members of one tracked association, from the owner, and leave the source's other members as they are. `expire_members` takes `clear: true`, as `expire_data_entries` does. Members are given as records, key hashes or tombstones, checked as a member list checks them.
 
   ```ruby
-    place.forge! { place.expire_members(:tenants, [corner_cafe], business_directory) }    # keep
-    place.forge! { place.withdraw_members(:tenants, [corner_cafe], business_directory) }  # stop tracking
+    place.forge! { place.expire_members(:tenants, [corner_cafe], business_directory) }               # keep
+    place.forge! { place.expire_members(:tenants, [corner_cafe], business_directory, clear: true) }  # clear
+    place.forge! { place.withdraw_members(:tenants, [corner_cafe], business_directory) }             # stop tracking
   ```
 
 - **`expire_members`:** the source's inclusion or exclusion of each member expires, as an edit with `expires_at:` would expire it without changing which it is, and so do its entries on the member, down every level. Other sources decide the member's membership, and a member only the source included stays, as a row no member list includes.
 - **`withdraw_members`:** the source's member list stops covering each member, as a `forget:` edit does, even when its inclusion had expired. The source is withdrawn from each member, down every level, and the next forge removes a member no other source includes.
 
-On a member that stays, each attribute falls back to the other sources, and one no other source provides keeps its value.
+On a member that stays, each attribute falls back to the other sources, and one no other source provides keeps its value, or with `clear: true` is returned to its default by the call.
 
 A complete list covers every member, so it can't stop covering one, and both raise for a source with a complete list. Record that source's member list with `mode: :partial`. `withdraw_members` also raises for a member list that has expired as a whole, which covers no member; withdraw the source from the owner instead. `place.member_coverage(:tenants, business_directory, id: 7)` says how the source's member list covers a member: `:include`, `:exclude`, `:expired` or nil. It says `:expired` for an inclusion in a complete list that has expired, too.
 
@@ -1276,7 +1311,7 @@ The withdrawn keys exist because LaForge leaves alone rows that no member list h
     place.forge_diff['tenants']          # => { added: [...], removed: [...], changed: [...] }, and skipped: when any would be; a new member is added as its attributes
   ```
 
-Under `changed:`, the owner's `forge_diff` shows each member that stays and that the forge would change, merged with that member's own `forge_diff`, which shows its own members' changes in turn, down every level. That covers a member with pending items from a member list, a member the forge would withdraw a source from, as after `withdraw_source` or `withdraw_members`, and a member an expiry reached, whose attributes would fall back to another source's value; for each, it shows what the forge would change on the member's own members too. A member no member list would include afterwards is under `removed:`. `forge_diff(through_setters: true)` passes the option on to each member, and a forge with nothing pending diffs no member.
+Under `changed:`, the owner's `forge_diff` shows each member that stays and that the forge would change, merged with that member's own `forge_diff`, which shows its own members' changes in turn, down every level. That covers a member with pending items from a member list, a member the forge would withdraw a source from, as after `withdraw_source` or `withdraw_members`, and a member an expiry reached, whose attributes would fall back to another source's value; for each, it shows what the forge would change on the member's own members too. The defaults a call with `clear: true` assigned are already on the member, as its unsaved changes, so they are not shown; a member with nothing else to change is not listed. A member no member list would include afterwards is under `removed:`. `forge_diff(through_setters: true)` passes the option on to each member, and a forge with nothing pending diffs no member.
 
 A member's own `data_source_keys` and `data_source?` count only the sources with entries on the member. A source that lists the member without saying anything about it, such as a map editor including it by its member key, is not among them; `member_sources` on the owner names it. So an orphan check that asks whether another source still claims a member should check both.
 

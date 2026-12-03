@@ -285,8 +285,8 @@ module LaForge
     end
 
     # Expires at `at` the source's inclusion or exclusion of each of `members`, records, key hashes or tombstones, and
-    # its entries on each (see `Recording#expire_members`)
-    def expire_members(members, source_id, at)
+    # its entries on each, returning their attributes to their defaults with `cleared` (see `Recording#expire_members`)
+    def expire_members(members, source_id, at, cleared)
       entry = listing_entry(source_id)
       assert_partial!(entry, source_id, 'an expired inclusion would exclude the member rather than leave it to other sources')
       keys = key_hashes(members, 'expire_members')
@@ -294,7 +294,7 @@ module LaForge
       if entry && !entry.expired?
         entry.value = keys.inject(entry.value) { |value, key_hash| MemberList.new(value).expiring(config, key_hash, at) || value }
       end
-      expire_source_from(keys, source_id, at)
+      expire_source_from(keys, source_id, at, cleared)
     end
 
     # Returns how the source's member list covers `member`, a key hash (see `Inspection#member_coverage`)
@@ -309,9 +309,9 @@ module LaForge
     end
 
     # Expires at `at` the source's entries on each member that `keys`, key hashes, name, and on the member's own members,
-    # down every level, as `Recording#expire_source_entries` expires them on the owner
-    def expire_source_from(keys, source_id, at)
-      members_named(keys, source_id).each { |member| member.laforge.expire_source_entries(source_id, nil, at) }
+    # down every level, as `Recording#expire_source_entries` expires them on the owner, with `cleared`
+    def expire_source_from(keys, source_id, at, cleared)
+      members_named(keys, source_id).each { |member| member.laforge.expire_source_entries(source_id, nil, at, cleared) }
     end
 
     # Returns the expiries in every one of the owner's member lists for the association, as

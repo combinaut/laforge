@@ -195,19 +195,27 @@ module LaForge
       assignment_order.select { |attribute_name| record.respond_to?("#{attribute_name}=") }.index_with { |attribute_name| resolved.fetch(attribute_name) }
     end
 
+    # Returns the value a new record of the model has for the attribute: its column default, or the default declared
+    # with the attributes API, evaluated as for a new record, or nil when it has none, as an attribute with a writer and
+    # no column has
+    def default_of(attribute_name)
+      record.class._default_attributes[attribute_name].dup.value
+    end
+
     # Assigns each resolved entry's value among `forged`, as `forged_entries` returns them, to `target`, the record or
     # the read-only copy `read_through_setters` made of it, in order. A writer that raises a StandardError does not stop
     # the rest. Raises one `WriterError` afterwards for every writer that raised, each with its value and the source of
     # its resolved entry, or of its group's deciding entry where that source leaves the attribute out. A writer that
     # saves or destroys the copy is among them, with an error saying so.
-    def assign_forged(target, forged)
+    # With `defaults`, the values are the defaults `Recording#return_to_defaults` assigns, which the error says.
+    def assign_forged(target, forged, defaults: false)
       failures = forged.each_with_object({}) do |(attribute_name, (deciding, resolved)), failed|
         target.public_send("#{attribute_name}=", resolved&.value)
       rescue StandardError => error
         error = saved_copy_error(attribute_name) if error.is_a?(::ActiveRecord::ReadOnlyRecord) && !target.equal?(record)
         failed[attribute_name] = { error: error, value: resolved&.value, source: (resolved || deciding).source }
       end
-      raise WriterError.new(record, failures) if failures.any?
+      raise WriterError.new(record, failures, defaults: defaults) if failures.any?
     end
 
     # Returns the error for a writer that saved or destroyed the read-only copy `read_through_setters` assigns to

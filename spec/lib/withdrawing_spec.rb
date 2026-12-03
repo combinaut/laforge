@@ -7,11 +7,19 @@ describe 'Withdrawing or expiring a source' do
 
   let!(:cadastre) { LaForge::DataSource.create!(key: 'cadastre', precedence: 21) }
   let!(:business_directory) { LaForge::DataSource.create!(key: 'business_directory', precedence: 22) }
+  let!(:map_editor) { LaForge::DataSource.create!(key: 'map_editor', precedence: 23) }
 
   let(:place) { Place.create!(name: 'Harbor Building') }
 
   def directory_entries(record) = LaForge::DataEntry.where(record: record, source_id: business_directory.id)
   def loaded(tenant) = place.tenants.find { |member| member.id == tenant.id }
+
+  # Makes the record's writer for `attribute` raise when given nil
+  def refuse_nil(record, attribute)
+    record.singleton_class.prepend(Module.new do
+      define_method("#{attribute}=") { |value| value.nil? ? raise(ArgumentError, "#{attribute} can't be nil") : super(value) }
+    end)
+  end
 
   def sql_statements
     statements = []
@@ -62,8 +70,9 @@ describe 'Withdrawing or expiring a source' do
       expect(directory_entries(place)).to be_empty
     end
 
-    it 'returns nil' do
+    it 'returns nil, and takes no clear:' do
       expect(place.withdraw_source(business_directory)).to be_nil
+      expect { place.withdraw_source(business_directory, clear: true) }.to raise_error(ArgumentError)
     end
   end
 
@@ -124,6 +133,251 @@ describe 'Withdrawing or expiring a source' do
     end
   end
 
+  describe 'expire_data_entries with clear: true' do
+    before do
+      place.record_data_entries({ name: 'Harbor Building (cadastre)' }, cadastre)
+      place.record_data_entries({ name: 'Harbor Building', region: 'north', number: 7 }, business_directory)
+      place.forge!
+    end
+
+    it 'returns to its default, in the call, each attribute no other source provides, and returns what it changed' do
+      cleared = place.expire_data_entries(business_directory, clear: true)
+      expect(cleared).to eq(place => { 'region' => nil, 'number' => nil })
+      expect(place.changes).to include('region' => ['north', nil], 'number' => [7, nil])
+      expect(place.name).to eq('Harbor Building') # another source provides it, so the call leaves it to the forge
+      expect(place.forge_diff).to eq('name' => ['Harbor Building', 'Harbor Building (cadastre)'])
+    end
+
+    it "keeps the source's entries, expired and readable, and the forge falls back for the rest" do
+      place.forge! { place.expire_data_entries(business_directory, clear: true) }
+      expect(place.reload).to have_attributes(name: 'Harbor Building (cadastre)', region: nil, number: nil)
+      expect(directory_entries(place).count).to eq(3)
+      expect(directory_entries(place)).to all(be_expired)
+    end
+
+    it 'lets the forge assign a value recorded from another source after the call' do
+      place.forge! do
+        place.expire_data_entries(business_directory, clear: true)
+        place.record_data_entries({ region: 'harbor (editor)' }, map_editor)
+      end
+      expect(place.reload).to have_attributes(region: 'harbor (editor)', number: nil)
+    end
+
+    it 'gives the value back when it is recorded again from the source, on its kept entry, without ending an override waiting on it' do
+      place.forge! { place.record_data_entries({ name: 'Harbor Hall (editor)' }, map_editor, expires_on: business_directory) }
+      region = directory_entries(place).find_by!(attribute_name: 'region')
+      place.reload.forge! { place.expire_data_entries(business_directory, clear: true) }
+      expect(place.reload.region).to be_nil
+      place.forge! { place.record_data_entries({ name: 'Harbor Building', region: 'north', number: 7 }, business_directory) }
+      expect(place.reload).to have_attributes(name: 'Harbor Hall (editor)', region: 'north', number: 7)
+      expect(directory_entries(place).find_by!(attribute_name: 'region')).to have_attributes(id: region.id, expired?: false)
+    end
+
+    it 'returns to their defaults later the values it kept earlier, leaving the earlier expiry as it was' do
+      travel_to(1.day.ago) { place.forge! { place.expire_data_entries(business_directory) } }
+      expired_at = directory_entries(place).first.expires_at
+      expect(place.reload).to have_attributes(region: 'north', number: 7)
+      expect(place.expire_data_entries(business_directory, clear: true)).to eq(place => { 'region' => nil, 'number' => nil })
+      place.save!
+      expect(place.reload).to have_attributes(region: nil, number: nil)
+      expect(directory_entries(place).first.expires_at).to eq(expired_at)
+    end
+
+    it 'returns to their defaults only the attributes named in attributes:' do
+      expect(place.expire_data_entries(business_directory, attributes: :region, clear: true)).to eq(place => { 'region' => nil })
+      expect(place.number).to eq(7)
+    end
+
+    it "returns to its default an attribute whose other entries don't count, as an expired one or an inactive source's" do
+      place.forge! { place.record_data_entries({ region: 'south' }, cadastre, expires_at: Time.current) }
+      map_editor.update!(active: false)
+      place.forge! { place.record_data_entries({ number: 8 }, map_editor) }
+      expect(place.expire_data_entries(business_directory, clear: true)).to eq(place => { 'region' => nil, 'number' => nil })
+    end
+
+    it 'leaves out an entry left from an attribute with no writer, as a forge does' do
+      LaForge::DataEntry.create!(record: place, attribute_name: 'removed_column', source_id: business_directory.id, value: 'x', recorded_at: Time.current)
+      expect(place.reload.expire_data_entries(business_directory, clear: true)).to eq(place => { 'region' => nil, 'number' => nil })
+    end
+
+    it 'gives the value back when it is recorded again from the source in the same forge! block' do
+      place.forge! do
+        place.expire_data_entries(business_directory, clear: true)
+        place.record_data_entries({ region: 'north' }, business_directory)
+      end
+      expect(place.reload).to have_attributes(region: 'north', number: nil)
+      expect(directory_entries(place).find_by!(attribute_name: 'region')).not_to be_expired
+    end
+
+    it 'leaves out an attribute that already has its default' do
+      place.update!(number: nil)
+      expect(place.expire_data_entries(business_directory, clear: true)).to eq(place => { 'region' => nil })
+    end
+
+    it 'returns nil with clear: false, and keeps the values' do
+      expect(place.expire_data_entries(business_directory)).to be_nil
+      place.forge!
+      expect(place.reload).to have_attributes(region: 'north', number: 7)
+    end
+
+    it 'raises a WriterError when a writer raises given the default, once the rest are assigned, so forge! saves nothing' do
+      refuse_nil(place, :region)
+      expect { place.forge! { place.expire_data_entries(business_directory, clear: true) } }.to raise_error(LaForge::WriterError, /Place#region= given its default nil, as business_directory stopped providing it, raised ArgumentError/)
+      expect(place.number).to be_nil
+      expect(place.reload).to have_attributes(region: 'north', number: 7)
+      expect(directory_entries(place).map(&:expired?)).to all(be(false))
+    end
+
+    it 'fails at the save, saving nothing, when the default leaves the record invalid' do
+      LaForge::DataEntry.where(record: place, source_id: cadastre.id).delete_all
+      place.reload.expire_data_entries(business_directory, clear: true)
+      expect(place.name).to be_nil
+      expect { place.forge! }.to raise_error(ActiveRecord::RecordInvalid, /Name can't be blank/)
+      expect(place.reload).to have_attributes(name: 'Harbor Building', region: 'north')
+      expect(directory_entries(place).map(&:expired?)).to all(be(false))
+    end
+  end
+
+  describe 'expire_data_entries with clear: true on a record with attribute groups' do
+    let(:tenant) { Tenant.create!(name: 'Corner Café') }
+
+    before do
+      tenant.record_data_entries({ name: 'Corner Café', unit: '1A', street: '1 Quay', postcode: 'H1', status: 'closed' }, business_directory)
+      tenant.record_data_entries({ name: 'Corner Cafe (cadastre)' }, cadastre)
+      tenant.forge!
+    end
+
+    it 'returns a group to its defaults together, and a NOT NULL column with a default to that default' do
+      expect(tenant.expire_data_entries(business_directory, clear: true)).to eq(tenant => { 'unit' => nil, 'street' => nil, 'postcode' => nil, 'status' => 'open' })
+    end
+
+    it 'leaves a whole group to the forge when another source provides one of its attributes' do
+      tenant.forge! { tenant.record_data_entries({ street: '3 Dock', postcode: 'H3' }, cadastre) }
+      expect(tenant.expire_data_entries(business_directory, clear: true)[tenant]).not_to include('street', 'postcode')
+      tenant.forge!
+      expect(tenant.reload).to have_attributes(street: '3 Dock', postcode: 'H3')
+    end
+  end
+
+  describe 'expire_data_entries with clear: true and attribute defaults' do
+    before(:all) do
+      ActiveRecord::Schema.define do
+        create_table :surveyed_places, force: true do |t|
+          t.string :name
+          t.boolean :listed, default: true
+          t.string :kind, null: false
+          t.string :survey_code
+          t.string :publication_status
+          t.string :type
+          t.timestamps null: false
+        end
+      end
+    end
+
+    # A place whose `listed` defaults to true, whose `kind` is NOT NULL with no default, whose survey code defaults to
+    # a new value for each new place, and whose nickname is an attribute with a writer and no column. `laforged_options`
+    # adds to its declaration.
+    let(:laforged_options) { {} }
+    let(:surveyed_place_class) do
+      options = laforged_options
+      stub_const('SurveyedPlace', Class.new(ActiveRecord::Base) do
+        self.table_name = 'surveyed_places'
+        attribute :survey_code, :string, default: -> { "S-#{SecureRandom.hex(3)}" }
+        attr_accessor :nickname
+
+        laforged(**options)
+      end)
+    end
+    let(:surveyed) { surveyed_place_class.create!(name: 'Harbor Building', kind: 'building') }
+
+    before do
+      surveyed.record_data_entries({ listed: false, kind: 'kiosk', survey_code: 'S-1', nickname: 'The Kiosk', publication_status: 'published' }, business_directory)
+      surveyed.record_data_entries({ kind: 'kiosk' }, cadastre)
+      surveyed.forge!
+    end
+
+    it 'returns each attribute to the value a new place has for it' do
+      surveyed.nickname = 'The Kiosk'
+      cleared = surveyed.expire_data_entries(business_directory, clear: true)
+      expect(surveyed).to have_attributes(listed: true, kind: 'kiosk', nickname: nil, publication_status: nil)
+      expect(surveyed.survey_code).to match(/\AS-\h{6}\z/)
+      expect(cleared[surveyed]).to include('listed' => true, 'nickname' => nil, 'survey_code' => surveyed.survey_code)
+    end
+
+    it 'assigns nil to a NOT NULL column with no default, which fails at the save, saving nothing' do
+      surveyed.remove_data_entries(attribute_names: :kind, sources: cadastre)
+      surveyed.save!
+      expect { surveyed.forge! { surveyed.expire_data_entries(business_directory, clear: true) } }.to raise_error(ActiveRecord::NotNullViolation)
+      expect(surveyed.reload).to have_attributes(kind: 'kiosk', listed: false)
+    end
+
+  end
+
+  describe 'expire_data_entries with clear: true on members' do
+    include_context 'with tenants'
+
+    it 'returns to their defaults, in the call, what no other source provides on each member it listed, down every level, loading them' do
+      expect(place.tenants).not_to be_loaded
+      cleared = place.expire_data_entries(business_directory, clear: true)
+      expect(loaded(cafe)).to have_attributes(name: 'Corner Café', unit: nil, street: nil, postcode: nil, external_id: nil)
+      expect(cleared[loaded(cafe)]).to eq('external_id' => nil, 'unit' => nil, 'street' => nil, 'postcode' => nil)
+      expect(cleared.keys.grep(OpeningHour).map(&:day)).to contain_exactly(1, 2)
+      expect(cleared[loaded(books)]).to include('name' => nil, 'unit' => nil)
+    end
+
+    it 'fails at the save, saving nothing, when the default leaves a member invalid' do
+      expect { place.forge! { place.expire_data_entries(business_directory, clear: true) } }.to raise_error(ActiveRecord::RecordInvalid, /name can't be blank/i)
+      expect(books.reload).to have_attributes(name: 'Harbor Books', unit: '2B')
+      expect(directory_entries(books).map(&:expired?)).to all(be(false))
+    end
+
+    it 'saves them with the owner when every member stays valid' do
+      place.forge! { place.record_data_entries({ tenants: [{ id: books.id, name: 'Harbor Books (cadastre)' }] }, cadastre, mode: :edit) }
+      place.reload.forge! { place.expire_data_entries(business_directory, clear: true) }
+      expect(cafe.reload).to have_attributes(name: 'Corner Cafe (cadastre)', unit: nil)
+      expect(books.reload).to have_attributes(name: 'Harbor Books (cadastre)', unit: nil)
+      expect([day(1).opens_at, day(2).opens_at, day(3).opens_at]).to eq([nil, nil, '10:30'])
+      expect(directory_entries(cafe)).to all(be_expired)
+    end
+
+    it 'returns to their defaults the members whose entries had already expired' do
+      travel_to(1.day.ago) { place.forge! { place.expire_data_entries(business_directory) } }
+      expect(books.reload.unit).to eq('2B')
+      cleared = place.reload.expire_data_entries(business_directory, clear: true)
+      expect(cleared[loaded(books)]).to include('unit' => nil)
+    end
+
+    it 'raises a WriterError naming the member when its writer raises given the default' do
+      refuse_nil(loaded(cafe), :unit)
+      expect { place.expire_data_entries(business_directory, clear: true) }.to raise_error(LaForge::WriterError, /Tenant #{cafe.id}.*Tenant#unit= given its default nil/)
+    end
+
+    it 'returns to their defaults the attributes of a member a forge built and the owner has not saved, which the next forge drops' do
+      place.record_data_entries({ tenants: [{ new: 'kiosk', name: 'Quay Kiosk', unit: '3C' }] }, business_directory, mode: :edit)
+      place.forge
+      kiosk = place.new_member(:tenants, 'kiosk')
+      expect(place.expire_data_entries(business_directory, clear: true)[kiosk]).to include('name' => nil, 'unit' => nil)
+      place.forge! { place.record_data_entries({ tenants: [{ id: books.id, name: 'Harbor Books (cadastre)' }] }, cadastre, mode: :edit) }
+      expect(Tenant.exists?(external_id: 'kiosk')).to be(false)
+    end
+
+    it 'returns to their defaults the attributes of a has_one member' do
+      place.forge! { place.record_data_entries({ marker: { label: 'Harbor', icon: 'pin' } }, business_directory) }
+      cleared = place.reload.expire_data_entries(business_directory, attributes: :marker, clear: true)
+      expect(cleared).to eq(place.marker => { 'label' => nil, 'icon' => nil })
+    end
+
+    context 'with a complete list from the cadastre' do
+      it 'returns to their defaults what nothing else provides on the members the complete list keeps' do
+        place.forge! { place.record_data_entries({ tenants: [{ id: cafe.id, name: 'Corner Cafe (cadastre)' }, { id: books.id, name: 'Harbor Books (cadastre)' }] }, cadastre) }
+        place.reload.forge! { place.expire_data_entries(business_directory, clear: true) }
+        expect(cafe.reload).to have_attributes(name: 'Corner Cafe (cadastre)', unit: nil)
+        expect(books.reload).to have_attributes(name: 'Harbor Books (cadastre)', unit: nil)
+      end
+    end
+
+  end
+
   describe "the owner's forge_diff" do
     include_context 'with tenants'
 
@@ -164,6 +418,13 @@ describe 'Withdrawing or expiring a source' do
       place.forge_diff(through_setters: true)
       expect(entries.()).to eq(before)
       expect_forged_as_withdrawn
+    end
+
+    it "shows what expire_data_entries leaves to the forge, but not the defaults it assigned, which are the member's unsaved changes" do
+      place.expire_data_entries(business_directory, clear: true)
+      expect(changed(place.forge_diff, cafe)).to eq('id' => cafe.id, 'name' => ['Corner Café', 'Corner Cafe (cadastre)'],
+                                                    'opening_hours' => { added: [], removed: [], changed: [{ 'day' => 3, 'opens_at' => ['10:00', '10:30'] }] })
+      expect(loaded(cafe).changes).to include('unit' => ['1A', nil])
     end
 
     it 'shows the same with through_setters: true' do
@@ -282,6 +543,10 @@ describe 'Withdrawing or expiring a source' do
       expect { place.withdraw_members(:marker, [{}], business_directory) }.to raise_error(ArgumentError, /has_one.*withdraw_source/)
     end
 
+    it 'takes no clear:' do
+      expect { place.withdraw_members(:tenants, [cafe], business_directory, clear: true) }.to raise_error(ArgumentError)
+    end
+
     it 'looks up the source only to name it when it raises' do
       place.tenants.load
       expect(sql_statements { place.withdraw_members(:tenants, [cafe], business_directory) }.grep(/laforge_data_sources/)).to be_empty
@@ -304,7 +569,16 @@ describe 'Withdrawing or expiring a source' do
       expect(place.source_values(:tenants)[business_directory].map { |member| member['id'] }).to contain_exactly(cafe.id, books.id)
     end
 
-    it 'returns nil' do
+    it 'with clear: true, returns to their defaults what no other source provides on the member, down every level' do
+      cleared = place.expire_members(:tenants, { id: cafe.id }, business_directory, clear: true)
+      expect(cleared[loaded(cafe)]).to eq('external_id' => nil, 'unit' => nil, 'street' => nil, 'postcode' => nil)
+      place.forge!
+      expect(cafe.reload).to have_attributes(name: 'Corner Cafe (cadastre)', unit: nil)
+      expect([day(1).opens_at, day(2).opens_at, day(3).opens_at]).to eq([nil, nil, '10:30'])
+      expect(books.reload.unit).to eq('2B')
+    end
+
+    it 'returns nil without clear: true' do
       expect(place.expire_members(:tenants, cafe, business_directory)).to be_nil
     end
 
@@ -315,7 +589,7 @@ describe 'Withdrawing or expiring a source' do
     end
 
     it 'counts again once the source lists the member again' do
-      place.forge! { place.expire_members(:tenants, [cafe], business_directory) }
+      place.forge! { place.expire_members(:tenants, [cafe], business_directory, clear: true) }
       travel_to(1.minute.from_now) do
         place.reload.forge! { place.record_data_entries({ tenants: [{ id: cafe.id, name: 'Corner Café', unit: '1A' }] }, business_directory, mode: :edit) }
       end

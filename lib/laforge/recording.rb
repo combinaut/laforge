@@ -9,6 +9,12 @@ module LaForge
     # RECORDED_COLUMNS are the columns of an entry that a recording makes the change again by changing (see Expiring)
     RECORDED_COLUMNS = ['value', *Expiring::COLUMNS].freeze
 
+    # Default stands in for a forged entry when `return_to_defaults` assigns an attribute its default through
+    # `Forging#assign_forged`, whose `WriterError` names the source of `entry`, the entry the call expired
+    Default = Struct.new(:value, :entry) do
+      def source = entry.source
+    end
+
     # Record a single piece of information from a source.
     # Optionally pass `precedence` to set this record's precedence for the attribute and source, saved with the record.
     # Omitting it keeps an existing precedence, and passing nil removes it.
@@ -122,36 +128,51 @@ module LaForge
     # entries for its whole group, and a belongs_to expires its reference columns. Empty `attributes` expire nothing.
     # Raises InvalidAttributeName for a name that is not an attribute with a writer, a belongs_to or a tracked
     # association.
-    def expire_data_entries(source, attributes: nil)
+    # Without `clear`, an attribute no other source provides keeps its value, and the call returns nil. With `clear:
+    # true`, the call also takes each attribute it expired an entry for, on the record and on each member it reached,
+    # and returns it to its default when no entry that counts provides it any more (see `return_to_defaults`). It then
+    # returns what it changed, as { record => { attribute name => default } }. A writer that raises stops the call at
+    # that record (see WriterError).
+    def expire_data_entries(source, attributes: nil, clear: false)
       names = attributes.nil? ? nil : self.class.with_groups(entry_names_to_expire(attributes))
-      expire_source_entries(DataSource.normalize_source_id(source), names, Time.current) # one time for every entry the call expires
-      nil
+      cleared = {} if clear
+      expire_source_entries(DataSource.normalize_source_id(source), names, Time.current, cleared) # one time for every entry the call expires
+      cleared
     end
 
     # Expires the source's inclusion or exclusion of each of `members` of the tracked association `name` now, as when
     # the source no longer provides them, and the source's entries on each member, down every level, loading the
     # members. The source's member list no longer covers them, so other sources decide their membership, and a member
     # only it included stays as a row no member list includes. At the owner's next forge each attribute of a member
-    # falls back to the other sources' entries, and one no other source provides keeps its value. What is expired stays
-    # readable, as `source_values` shows, and recording the member from the source again replaces the expiry. The
-    # owner's save writes the expiries. Members are given as records, key hashes, or tombstones. A member the source's
-    # member list doesn't cover, or no longer does, keeps that, and only its entries are expired. Raises for a has_one or
-    # a source with a complete list, which covers every member, so an expired inclusion would exclude the member.
-    def expire_members(name, members, source)
-      TrackedAssociation.new(record, self.class.association(name)).expire_members(Array.wrap(members), DataSource.normalize_source_id(source), Time.current)
-      nil
+    # falls back to the other sources' entries, and one no other source provides keeps its value. With `clear: true`,
+    # the call returns those attributes to their defaults, as `expire_data_entries` does, and returns what it changed.
+    # What is expired stays readable, as `source_values` shows, and recording the member from the source again replaces
+    # the expiry. The owner's save writes the expiries. Members are given as records, key hashes, or tombstones. A
+    # member the source's member list doesn't cover, or no longer does, keeps that, and only its entries are expired.
+    # Raises for a has_one or a source with a complete list, which covers every member, so an expired inclusion would
+    # exclude the member.
+    def expire_members(name, members, source, clear: false)
+      cleared = {} if clear
+      TrackedAssociation.new(record, self.class.association(name)).expire_members(Array.wrap(members), DataSource.normalize_source_id(source), Time.current, cleared)
+      cleared
     end
 
     # @api private
     # Expires at `at` the source's entries for `attribute_names`, or all of them when nil. Entries marked for destruction
     # are left out. For each of the source's member lists it expires, it also expires the source's entries on the
-    # members that member list names (see `TrackedAssociation#expire_source_from`).
-    def expire_source_entries(source_id, attribute_names, at)
-      source_entries(source_id, attribute_names).each do |data_entry|
+    # members that member list names (see `TrackedAssociation#expire_source_from`). With `cleared`, a hash, it then
+    # returns the attributes it expired an entry for to their defaults (see `return_to_defaults`), on the record and on
+    # those members.
+    def expire_source_entries(source_id, attribute_names, at, cleared)
+      expired = source_entries(source_id, attribute_names).filter_map do |data_entry|
         expire_on_its_own(data_entry, at)
         config = associations[data_entry.attribute_name]
-        TrackedAssociation.new(record, config).expire_source_from(MemberList.new(data_entry.value).listed_keys(config), source_id, at) if config
+        next data_entry unless config
+
+        TrackedAssociation.new(record, config).expire_source_from(MemberList.new(data_entry.value).listed_keys(config), source_id, at, cleared)
+        nil
       end
+      return_to_defaults(expired, cleared) if cleared
     end
 
     # @api private
@@ -381,6 +402,27 @@ module LaForge
     def withdraw_all(data_entry, config)
       data_entry.value = MemberList.new(data_entry.value).withdrawing_all(config)
       data_entry.assign_attributes(Expiring::NONE)
+    end
+
+    # Returns to its default (see `Forging#default_of`) the attribute of each of `entries`, the attribute entries a call
+    # with `clear: true` expired, with the rest of its group, when no entry that counts provides any of the group any
+    # more. An attribute with no writer, as when its column was removed, is left out. The defaults are assigned through
+    # the writers as a forge assigns, so a writer that raises gives a `WriterError` once the rest are assigned. Adds what
+    # changed, { attribute name => default }, to `cleared` under the record.
+    def return_to_defaults(entries, cleared)
+      return if entries.empty?
+
+      provided = forging_entries.reject(&:marked_for_destruction?).map(&:attribute_name)
+      defaults = entries.each_with_object({}) do |entry, result|
+        group = self.class.with_groups(entry.attribute_name)
+        next if group.intersect?(provided)
+
+        group.each { |attribute_name| result[attribute_name] ||= Default.new(default_of(attribute_name), entry) }
+      end
+      defaults.select! { |attribute_name, _| record.respond_to?("#{attribute_name}=") } # as `forged_entries` skips an entry left from a removed column
+      defaults.reject! { |attribute_name, default| record.respond_to?(attribute_name) && record.public_send(attribute_name) == default.value }
+      assign_forged(record, defaults.transform_values { |default| [default, default] }, defaults: true)
+      cleared[record] = defaults.transform_values(&:value) if defaults.any?
     end
 
     # Expires the entry at `at` (see `Expiring#expire`). When that changes its expiry, it drops the source the entry was

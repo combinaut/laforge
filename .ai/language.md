@@ -19,6 +19,7 @@ How LaForge's README, code comments, spec descriptions, error messages, commit m
 | **precedence order** | The sources in order at one level. | ranking, priority list |
 | **ruleset**, **base rules** | Defined, with the rest of the ruleset vocabulary, in the comment on `class << self` in `lib/laforge/rulesets.rb`. | profile, domain |
 | **key** of a source | The identifier a source is looked up by, such as `cadastre`. It stays the same, so it is never a label. Where a member's key is in the same sentence, say **member key** for the member's. | name, label, slug |
+| **clear** an attribute | An expiry with `clear: true` returns the attribute to its default, the value it would have if no source had ever provided it, because it left no source providing it. Say "returned to its default" for the result. Recording nil from a source is not clearing. | unset, wipe, nullify, blank |
 | **inactive source** | A source whose entries are kept but left out of forging. | disabled, paused |
 | **matcher** | Takes the things to compare and does the comparison itself, as `tombstone_matcher:` does with a member and the tombstones, and `ValueMatcher#matches?(a, b)` does with two values. | comparator |
 | **match_by**, **match value** | `match_by:` takes one value and returns its match value, and LaForge does the comparison. Two values match when their match values are equal. | matcher, normalizer, key |
