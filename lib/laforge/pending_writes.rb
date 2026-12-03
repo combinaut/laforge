@@ -2,8 +2,9 @@ module LaForge
   # `PendingWrites` is used to hold a laforged record's pending writes, and to make them once the record is saved.
   # Pending writes are the writes forges of the record have decided on but left for its next save to make:
   # - removing the members they no longer include, per the association's dependent option
-  # - destroying the entries they withdrew from the record's members
   # - naming the members they created by their new ids in the member lists
+  # - deleting the entries they withdrew from members, which the save takes from the members (see
+  #   `take_withdrawn_entries`)
   # A member a forge removes stays in the pending writes until the save, so a later forge can include it again.
   class PendingWrites
     def initialize(record)
@@ -50,11 +51,6 @@ module LaForge
       !(marked || replaced).nil?
     end
 
-    # Adds the destruction of an entry a forge withdrew from one of the record's members once the record is saved
-    def delete_entry(entry)
-      @withdrawn_entries << entry
-    end
-
     # Returns the members forges built for a tracked association and the record has not saved yet, by key (see
     # AssociationConfig)
     def created_members(config)
@@ -78,9 +74,16 @@ module LaForge
       end
     end
 
+    # Takes from the record's loaded members, down every level, their saved entries marked for destruction, as a forge
+    # marks the entries of a source it withdraws from a member, so the record's save deletes them in one statement
+    # rather than each member's save one at a time. Members the save destroys are left out, with their entries.
+    def take_withdrawn_entries
+      @withdrawn_entries.concat(withdrawn_member_entries(@record))
+    end
+
     # Makes the pending writes, once the record is saved:
     # - names the members forges created by their new ids in the member lists
-    # - deletes the entries they withdrew from members, publishing `DataEntry::CHANGED` for each
+    # - deletes the entries taken from its members, publishing CHANGED for each (see DataEntry)
     # - removes the members they replaced or dropped, per the association's dependent option, skipping any never saved
     def write!
       name_created_members
@@ -124,6 +127,22 @@ module LaForge
         member[config.owner_type_column] = nil if config.owner_type_column
         member.save!(validate: false)
         @record.association(config.name.to_sym).target.delete(member) if config.collection?
+      end
+    end
+
+    # Returns the saved entries marked for destruction on the loaded members of `record`, down every level, taking each
+    # out of its member's loaded entries, so the member's save leaves it to `delete_withdrawn_entries`
+    def withdrawn_member_entries(record)
+      record.class.laforge.declared_associations.each_key.flat_map do |name| # not resolved, which only a forge or a recording should do
+        association = record.association(name.to_sym)
+        next [] unless association.loaded?
+
+        Array.wrap(association.target).reject(&:marked_for_destruction?).flat_map do |member|
+          entries = member.association(:data_entries)
+          taken = entries.loaded? ? entries.target.select { |entry| entry.marked_for_destruction? && entry.persisted? } : []
+          entries.target.reject! { |entry| taken.include?(entry) }
+          taken + withdrawn_member_entries(member)
+        end
       end
     end
   end

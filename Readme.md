@@ -88,9 +88,11 @@ Upgrade in order, oldest first. From 0.0.1.alpha, follow [Upgrading from 0.0.1.a
 
 ### Upgrading from 1.1
 
-1. Check the precedence of sources you create while rulesets are in use. A source created while rulesets are in use takes the precedence it is given in every ruleset, as in the base rules, rather than a place below each ruleset's lowest. Creating one now fails validation when another source holds that precedence in a ruleset. Pass a precedence that is free in every ruleset, or first move that source with `LaForge.update_source_precedence(..., ruleset:)` or reorder the ruleset with `LaForge.update_precedence_order(..., ruleset:)` (see [When the precedence is taken in a ruleset](#when-the-precedence-is-taken-in-a-ruleset)).
+1. Save the record after `withdraw_source`. It used to destroy the source's entries and save its withdrawn member lists at once. It now marks them for destruction and waits for the record's save, so a call that is never followed by a save now changes nothing. Forge and save with `forge! { record.withdraw_source(source) }`, or save the record, as with `remove_data_entries`. To keep the source's entries, expired, expire the source instead (see [When a source stops providing a record](#when-a-source-stops-providing-a-record)).
 
-2. Rename the data sources' `name` column to `key`. LaForge looks a source up by it, so it holds an identifier that stays the same, such as `cadastre`. The migration makes it a required string of up to 255 characters with a unique index. Each key keeps the source's old name, so code that passes those names keeps working. To change a key, change every call that passes it at the same time. LaForge shows no labels, so an application that wants a label people can change adds its own column to `laforge_data_sources`.
+2. Check the precedence of sources you create while rulesets are in use. A source created while rulesets are in use takes the precedence it is given in every ruleset, as in the base rules, rather than a place below each ruleset's lowest. Creating one now fails validation when another source holds that precedence in a ruleset. Pass a precedence that is free in every ruleset, or first move that source with `LaForge.update_source_precedence(..., ruleset:)` or reorder the ruleset with `LaForge.update_precedence_order(..., ruleset:)` (see [When the precedence is taken in a ruleset](#when-the-precedence-is-taken-in-a-ruleset)).
+
+3. Rename the data sources' `name` column to `key`. LaForge looks a source up by it, so it holds an identifier that stays the same, such as `cadastre`. The migration makes it a required string of up to 255 characters with a unique index. Each key keeps the source's old name, so code that passes those names keeps working. To change a key, change every call that passes it at the same time. LaForge shows no labels, so an application that wants a label people can change adds its own column to `laforge_data_sources`.
 
   Before changing anything, the migration checks that every source has a name that isn't blank or all digits and is at most 255 characters long, and that no two sources share a name, compared as the column's collation compares them, which on MySQL's default collation ignores case and accents. It raises, naming the sources, if not. Rename those sources, and change the calls that pass their old names, then migrate again.
 
@@ -523,32 +525,34 @@ To keep the map editor on top while the cadastre outranks the other importers on
 
 ### When a source stops providing a record
 
-To blank what the source provided, record `nil` for it. Attributes a higher source provides are unaffected.
+Choose what the record keeps of what the source provided. Either way, every attribute another source provides falls back to that source.
+
+- **Keep:** `expire_data_entries` keeps the source's entries, expired, so they stop counting but stay readable, and each attribute no other source provides keeps its value. A returning source's value is compared with what it provided before, as for any change.
+- **Stop tracking:** `withdraw_source` destroys the source's entries, and each attribute no other source provides keeps its value. What a returning source provides is recorded as first entries.
+
+  ```ruby
+    place.forge! { place.expire_data_entries(business_directory) }  # keep
+    place.forge! { place.withdraw_source(business_directory) }      # stop tracking
+  ```
+
+Each call changes the record in memory, and the record's save writes it, so calling, forging and saving take one save. Both also reach the source's member lists (see [When a source stops listing members](#when-a-source-stops-listing-members)). To destroy the source's entries without a forge, so every attribute keeps its value, use `remove_data_entries`.
+
+Expiring leaves the entries out of forging as an entry whose expiry has fired is left out (see [Expiring a change](#expiring-a-change)), and recording from the source again clears the expiry. An entry that has already expired keeps its time, so an import can expire the records missing from every run. Pass `attributes:` to expire only some, and the rest of their groups.
+
+  ```ruby
+    place.forge! { place.expire_data_entries(business_directory, attributes: %i[name phone_number]) }
+  ```
+
+#### When the source provides nil
+
+To blank what the source provides while it still provides the record, record `nil` for it. Attributes a higher source provides are unaffected.
 
   ```ruby
     place.record_data_entries({ name: nil, phone_number: nil }, business_directory)
     place.forge!
   ```
 
-To stop applying what the source provided instead, remove its entries. Each attribute falls back to the next source, or keeps its value where no other source has one.
-
-  ```ruby
-    place.forge! { place.remove_data_entries(attribute_names: %i[name phone_number], sources: business_directory) }
-  ```
-
-To stop applying what the source provided and keep it readable, expire its entries. Forging leaves them out as it leaves out any expired entry (see [Expiring a change](#expiring-a-change)), and recording from the source again clears the expiry. An entry that has already expired keeps its time, so an import can expire the records missing from every run. The record's save writes the expiry, so expiring, forging and saving take one save.
-
-  ```ruby
-    place.forge! { place.expire_data_entries(business_directory) }                                       # everything the source has on the place, as of now
-    place.forge! { place.expire_data_entries(business_directory, attributes: %i[name phone_number]) }    # only these, and the rest of their groups
-  ```
-
-To save an explicit value instead, such as for a column that cannot be blank, remove the entries outside `forge!` and save the value. The entries are deleted on save without the attribute being forged.
-
-  ```ruby
-    place.remove_data_entries(attribute_names: :listed, sources: business_directory)
-    place.update!(listed: false)
-  ```
+#### Finding records no source provides any more
 
 Whether another source still has entries on the record tells whether anything else still claims it exists. A source that only provides values, such as the geocoder, can be left out of that check. For a member of a tracked association, also check the sources that list it (see [Inspecting associations](#inspecting-associations)).
 
@@ -1205,20 +1209,18 @@ With a key other than the primary key, when membership includes a member that do
 
 A member that membership no longer includes is removed the way assigning the collection without it would remove it, following the association's `dependent:` option: destroyed for `:destroy`, deleted for `:delete_all`, and detached by nullifying its foreign key otherwise. Everything recorded on a destroyed member goes with it.
 
-When a source's member list drops a member that another source keeps, because its complete list leaves the member out, or its partial list excludes it or stops including it, the forge withdraws the source from that member. Its entries on the member are destroyed when the owner is saved, and its member lists for the member's own tracked associations are withdrawn in turn, down every level. Each of the member's attributes then falls back to the other sources' entries. An attribute no other source has an entry for keeps its value, as it does when `withdraw_source` destroys a record's entries, so withdrawing never leaves a member invalid.
+When a source's member list drops a member that another source keeps, because its complete list leaves the member out, or its partial list excludes it or stops including it, the forge withdraws the source from that member. Its entries on the member are destroyed when the owner is saved, and its member lists for the member's own tracked associations are withdrawn in turn, down every level. Each of the member's attributes then falls back to the other sources' entries. An attribute no other source has an entry for keeps its value, so withdrawing never leaves a member invalid.
 
 When values from a source are recorded on a member directly and a complete list from the same source is recorded on its owner, that list should include the member, since a complete list covers every member.
 
-When an import no longer provides a record at all, choose between three things, as for attributes:
+When an import no longer provides a record at all, the same choices apply to its member lists (see [When a source stops providing a record](#when-a-source-stops-providing-a-record)):
 
-- **Retract what the source said:** `withdraw_source` destroys the source's attribute entries and withdraws every member it listed, so the next forge removes those members unless another source includes them. What its member lists said about members not yet recorded on them is dropped, and the next forge withdraws the source from every member another source keeps, as above.
-- **Stop using what the source said, and keep it:** `expire_data_entries` expires the source's member lists and its entries on the members they name, and removes no member (see [When the expired source listed members](#when-the-expired-source-listed-members)).
-- **Stop tracking what the source said:** destroying the source's entries leaves the association as it is. The members the source added stay, as attribute values stay when their entries are destroyed, and are treated from then on as rows no member list has named, which every member list leaves alone.
+- **The entries:** `expire_data_entries` expires the source's member lists and its entries on the members they name, down every level, and removes no member (see [When the expired source listed members](#when-the-expired-source-listed-members)). `withdraw_source` destroys the source's entries and withdraws every member it listed, without loading them, so the next forge removes the members no other source includes, and withdraws the source from the others, down every level. The owner's save deletes the source's entries on those members in one statement.
+- **An attribute no other source provides, on the members:** it keeps its value.
 
-  ```ruby
-    place.withdraw_source(business_registry)
-    place.forge!
-  ```
+To leave the association as it is, destroy the source's entries with `remove_data_entries` instead. The members the source added stay, as attribute values stay when their entries are destroyed, and are treated from then on as rows no member list has named, which every member list leaves alone.
+
+A returning source's rows can't be matched to the members by what it provided before once its entries are destroyed. `source_values` still returns what an expired member list named, for that matching.
 
 ### How it works
 
@@ -1261,6 +1263,7 @@ A member's own `data_source_keys` and `data_source?` count only the sources with
 
   ```ruby
     tenant.withdraw_source(business_registry)
+    tenant.save!
     listed_by = place.member_sources(:tenants, id: tenant.id)[:listed_by] - [business_registry]
     tenant.archive! if listed_by.empty? && tenant.data_entries.without_source(business_registry).empty?
   ```

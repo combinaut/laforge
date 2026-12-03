@@ -84,20 +84,15 @@ module LaForge
       end
     end
 
-    # Destroys the source's attribute entries on this record and withdraws every member its member lists in tracked
-    # associations named, as when the source no longer provides the record. Saved immediately, without forging.
-    # Precedence rules for the source are kept.
+    # Withdraws the source from this record, as when the source no longer provides it. Its attribute entries are marked
+    # for destruction, as `remove_data_entries` marks them, and each of its member lists in tracked associations
+    # withdraws every member it named, so the record's next forge withdraws the source from those members, down every
+    # level. Each attribute falls back to the other sources' entries, and one no other source provides keeps its value.
+    # The record's save writes it all, so withdrawing, forging and saving take one save. Precedence rules for the source
+    # are kept.
     def withdraw_source(source)
-      record.transaction do
-        filter_data_entries_in_memory(sources: source).each do |data_entry|
-          if (config = associations[data_entry.attribute_name])
-            withdraw_all(data_entry, config)
-            data_entry.save! if data_entry.persisted?
-          else
-            record.data_entries.destroy(data_entry)
-          end
-        end
-      end
+      withdraw(DataSource.normalize_source_id(source))
+      nil
     end
 
     # Expires the source's entries on this record now, as when the source no longer provides the record. The entries are
@@ -206,18 +201,16 @@ module LaForge
     end
 
     # @api private
-    # Withdraws the source from the record, a member of `owner`, in memory, as `owner`'s forge does when the source's
-    # member list there excludes or has withdrawn it. The source's attribute entries are dropped, to be destroyed when
-    # `owner` is saved, and each of its member lists in the record's tracked associations withdraws every member it
-    # named. Returns whether the source had any entry on the record not marked for destruction.
-    def withdraw(source_id, owner)
+    # Withdraws the source from the record in memory, as `withdraw_source` describes, and as the forge of its owner does
+    # when the source's member list there excludes or has withdrawn it. Returns whether the source had any entry on the
+    # record not marked for destruction.
+    def withdraw(source_id)
       entries = source_entries(source_id)
       entries.each do |data_entry|
         if (config = associations[data_entry.attribute_name])
           withdraw_all(data_entry, config)
         else
-          record.data_entries.target.delete(data_entry)
-          owner.laforge.pending_writes.delete_entry(data_entry) if data_entry.persisted?
+          data_entry.mark_for_destruction
         end
       end
       entries.any?

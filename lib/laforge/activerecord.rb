@@ -99,11 +99,13 @@ module LaForge
     end
 
     # Makes the model laforged, which the first `laforged` call on it or on a model it inherits from does. The model's
-    # save then makes its pending writes (see PendingWrites).
+    # save then makes its pending writes (see PendingWrites), having first taken from its loaded members the entries
+    # forges withdrew, so it deletes them in one statement.
     def self.declare_model(model)
       model.include Model
       declare_data_associations(model)
       declare_scopes(model)
+      model.before_save { laforge.pending_writes.take_withdrawn_entries }
       model.after_save { laforge.write_pending_writes! }
     end
 

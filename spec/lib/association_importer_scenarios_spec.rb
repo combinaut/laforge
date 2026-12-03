@@ -37,10 +37,11 @@ describe 'Association assignment by importers' do
     record
   end
 
-  # An orphan sweep. Withdraws the source without forging, and closes a record with a status when no other source has
-  # entries on it.
+  # An orphan sweep. Withdraws the source and saves without forging, and closes a record with a status when no other
+  # source has entries on it.
   def sweep(record, source)
     record.withdraw_source(source)
+    record.save!
     record.update!(status: 'closed') if record.has_attribute?(:status) && (record.data_source_keys - [source.key]).empty?
   end
 

@@ -173,6 +173,7 @@ describe 'Association tracking capabilities' do
       harbor_maps = Tenant.find_by!(external_id: 'T-2')
 
       place.withdraw_source(high)
+      place.save!
       place.reload
       expect(place.forge_diff['tenants']).to eq(
         added: [{ 'external_id' => 'T-1', 'name' => 'Corner Café', 'unit' => '1A', 'opening_hours' => week('08:00').map(&:stringify_keys) }],
@@ -275,6 +276,7 @@ describe 'Association tracking capabilities' do
       place.forge!
 
       place.withdraw_source(low)
+      place.save! # without forging
       expect(place.reload.data_entries.with_source(low).pluck(:attribute_name)).to eq(['tenants'])
 
       place.forge!
@@ -1068,6 +1070,7 @@ describe 'Association tracking capabilities' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, low)
       place.save!
       place.withdraw_source(low)
+      place.save!
       expect(pending.()).to be_empty
     end
 
@@ -1437,6 +1440,7 @@ describe 'Association tracking capabilities' do
       expect(place.reload.data_entries.tombstones(:tenants).size).to eq(1)
 
       place.withdraw_source(top)
+      place.save!
       expect(place.reload.data_entries.tombstones(:tenants)).to be_empty
     end
 
@@ -2621,8 +2625,7 @@ describe 'Association tracking capabilities' do
       travel_to(1.day.from_now) { place.reload.forge! { place.expire_data_entries(high) } }
 
       travel_to(2.days.from_now) do
-        place.reload.withdraw_source(high)
-        place.reload.forge!
+        place.reload.forge! { place.withdraw_source(high) }
       end
 
       expect(Tenant.count).to eq(0)
@@ -2635,8 +2638,7 @@ describe 'Association tracking capabilities' do
       travel_to(1.day.from_now) { place.reload.forge! { place.expire_data_entries(low) } }
 
       travel_to(2.days.from_now) do
-        place.reload.withdraw_source(low)
-        place.reload.forge!
+        place.reload.forge! { place.withdraw_source(low) }
       end
 
       expect(Tenant.pluck(:name)).to eq(['Corner Café']) # high still includes it

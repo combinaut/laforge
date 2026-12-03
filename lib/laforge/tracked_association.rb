@@ -16,9 +16,9 @@ module LaForge
   # an expiry on a source that fired while recording on the member directly, and then the forge applies that recording's
   # other values too. Any other member is forged on its own.
   #
-  # Withdrawing a source from a member drops the source's entries on the member, and makes each of its member lists for
-  # the member's own tracked associations withdraw every member it named. A forge withdraws each source whose member
-  # list excludes or withdrew a member the forge keeps.
+  # Withdrawing a source from a member marks the source's entries on the member for destruction, and makes each of its
+  # member lists for the member's own tracked associations withdraw every member it named. A forge withdraws each source
+  # whose member list excludes or withdrew a member the forge keeps.
   #
   # An instance reads the owner's member lists and members when it first needs them, so each operation uses a new one.
   class TrackedAssociation
@@ -734,7 +734,7 @@ module LaForge
 
         key = config.record_key(record)
         withdrawing = member_lists.select { |_, list| list.decision(config, key) == :exclude || list.withdrew?(config, key) }
-        withdrawing.map { |entry, _| record.laforge.withdraw(entry.source_id, owner) }.any?
+        withdrawing.map { |entry, _| record.laforge.withdraw(entry.source_id) }.any?
       end
     end
 
