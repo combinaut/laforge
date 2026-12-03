@@ -2710,13 +2710,13 @@ describe 'Association tracking capabilities' do
       end
     end
 
-    it 'tells which members have an entry that newly counts as expired from what is loaded, without a query', capability: 'C295' do
+    it 'tells which members have an entry that stopped counting from what is loaded, without a query', capability: 'C295' do
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', opening_hours: week('08:00', days: 1..1))] }, high)
       place.forge!
       place.reload
       place.expire_data_entries(high)
 
-      expect(count_queries { expect(LaForge::TrackedAssociation.newly_expired_entry?(place.tenants.to_a.sole)).to be(true) }).to eq(0)
+      expect(count_queries { expect(LaForge::TrackedAssociation.stopped_counting?(place.tenants.to_a.sole)).to be(true) }).to eq(0)
     end
 
     it 'forges a member whose own entries changed nothing when an entry below it newly counts as expired', capability: 'C284' do

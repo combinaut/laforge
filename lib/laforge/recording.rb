@@ -4,7 +4,7 @@ module LaForge
   module Recording
     extend ActiveSupport::Concern
 
-    API = %i[record_data_entry record_data_entries remove_data_entries withdraw_source expire_data_entries].freeze
+    API = %i[record_data_entry record_data_entries remove_data_entries withdraw_source withdraw_members expire_data_entries expire_members].freeze
 
     # RECORDED_COLUMNS are the columns of an entry that a recording makes the change again by changing (see Expiring)
     RECORDED_COLUMNS = ['value', *Expiring::COLUMNS].freeze
@@ -95,15 +95,29 @@ module LaForge
       nil
     end
 
+    # Withdraws the source from `members` of the tracked association `name`, as when the source no longer provides them.
+    # The source's member list stops covering each one, so it no longer includes, excludes or keeps a tombstone of it,
+    # and withdraws it when it included it, also by an inclusion that has expired. The source is withdrawn from each
+    # member as `withdraw_source` withdraws it from a record, loading the members, and from their members at the
+    # owner's next forge. At that forge, a member no other source includes is removed, and on one another source
+    # includes, each attribute falls back to the other sources' entries, and one no other source provides keeps its
+    # value. The owner's save writes it all. Members are given as records, key hashes, or tombstones. Raises for a
+    # has_one or a source with a complete list, which covers every member, and for a member list that has expired as a
+    # whole, which covers none.
+    def withdraw_members(name, members, source)
+      TrackedAssociation.new(record, self.class.association(name)).withdraw_members(Array.wrap(members), DataSource.normalize_source_id(source))
+      nil
+    end
+
     # Expires the source's entries on this record now, as when the source no longer provides the record. The entries are
     # kept, and forging leaves them out as it leaves out an entry whose expiry has fired (see Expiring). An entry that
     # has already expired keeps its expiry, so expiring again changes nothing. When the call expires an entry that was
     # waiting on another source, the entry no longer names that source, since the call ended it. The record's save writes
     # the expiries, so expiring, forging and saving take one save. Recording from the source again clears the expiry.
     # Expiring a member list removes no member. It also expires the source's entries on each member the member list
-    # names, down every level. A forge of this record before the save forges those members, as it forges every loaded
-    # member with an entry that newly counts as expired (see `TrackedAssociation.newly_expired_entry?`), so each falls
-    # back to the other sources' values.
+    # names, down every level, loading them. A forge of this record before the save forges those members, as it forges
+    # every loaded member with an entry that stopped counting (see `TrackedAssociation.stopped_counting?`), so each
+    # falls back to the other sources' values.
     # Pass `attributes` to expire only the entries for those attributes. An attribute in a group expires the source's
     # entries for its whole group, and a belongs_to expires its reference columns. Empty `attributes` expire nothing.
     # Raises InvalidAttributeName for a name that is not an attribute with a writer, a belongs_to or a tracked
@@ -114,15 +128,29 @@ module LaForge
       nil
     end
 
+    # Expires the source's inclusion or exclusion of each of `members` of the tracked association `name` now, as when
+    # the source no longer provides them, and the source's entries on each member, down every level, loading the
+    # members. The source's member list no longer covers them, so other sources decide their membership, and a member
+    # only it included stays as a row no member list includes. At the owner's next forge each attribute of a member
+    # falls back to the other sources' entries, and one no other source provides keeps its value. What is expired stays
+    # readable, as `source_values` shows, and recording the member from the source again replaces the expiry. The
+    # owner's save writes the expiries. Members are given as records, key hashes, or tombstones. A member the source's
+    # member list doesn't cover, or no longer does, keeps that, and only its entries are expired. Raises for a has_one or
+    # a source with a complete list, which covers every member, so an expired inclusion would exclude the member.
+    def expire_members(name, members, source)
+      TrackedAssociation.new(record, self.class.association(name)).expire_members(Array.wrap(members), DataSource.normalize_source_id(source), Time.current)
+      nil
+    end
+
     # @api private
     # Expires at `at` the source's entries for `attribute_names`, or all of them when nil. Entries marked for destruction
     # are left out. For each of the source's member lists it expires, it also expires the source's entries on the
-    # members that member list names (see `TrackedAssociation#expire_listed_members`).
+    # members that member list names (see `TrackedAssociation#expire_source_from`).
     def expire_source_entries(source_id, attribute_names, at)
       source_entries(source_id, attribute_names).each do |data_entry|
         expire_on_its_own(data_entry, at)
         config = associations[data_entry.attribute_name]
-        TrackedAssociation.new(record, config).expire_listed_members(MemberList.new(data_entry.value), source_id, at) if config
+        TrackedAssociation.new(record, config).expire_source_from(MemberList.new(data_entry.value).listed_keys(config), source_id, at) if config
       end
     end
 

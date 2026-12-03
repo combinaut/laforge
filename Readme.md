@@ -577,7 +577,7 @@ The owner's forge finds those members by the unsaved changes to their entries' e
 
 - **Each forge before the save forges them again**, since their expiries are still unsaved.
 - **Once the place is saved or reloaded**, each member takes the expiry at its own next forge, as any expired entry does. `LaForge::DataEntry.expiring(before:)` finds them.
-- **A loaded member with an entry that newly counts as expired is forged with its owner**, whoever expired it, and so is each member between it and the owner. A member whose entry has an expiry that has not passed, or one a recording cleared, is not.
+- **A loaded member with an entry that stopped counting is forged with its owner**, whoever expired it, and so is each member between it and the owner. That is an entry with an unsaved expiry that has passed, or one marked for destruction, as `remove_data_entries` or a withdrawal marks it. A member whose entry has an expiry that has not passed, or one a recording cleared, is not.
 - **An expiry on a source that fires while recording on a loaded member directly** counts too, so the owner's forge forges that member and applies the recording's other values with it.
 
 `member_sources` leaves the expired member list out, as forging does, so `listed_by` no longer names its source. `source_values` returns what each source said, expired or not, so it still returns the members of the expired member list, for matching a returning source's rows to the members it listed before.
@@ -1222,6 +1222,22 @@ To leave the association as it is, destroy the source's entries with `remove_dat
 
 A returning source's rows can't be matched to the members by what it provided before once its entries are destroyed. `source_values` still returns what an expired member list named, for that matching.
 
+#### When a source stops providing some members
+
+`expire_members` and `withdraw_members` make the same choices for chosen members of one tracked association, from the owner, and leave the source's other members as they are. Members are given as records, key hashes or tombstones, checked as a member list checks them.
+
+  ```ruby
+    place.forge! { place.expire_members(:tenants, [corner_cafe], business_directory) }    # keep
+    place.forge! { place.withdraw_members(:tenants, [corner_cafe], business_directory) }  # stop tracking
+  ```
+
+- **`expire_members`:** the source's inclusion or exclusion of each member expires, as an edit with `expires_at:` would expire it without changing which it is, and so do its entries on the member, down every level. Other sources decide the member's membership, and a member only the source included stays, as a row no member list includes.
+- **`withdraw_members`:** the source's member list stops covering each member, as a `forget:` edit does, even when its inclusion had expired. The source is withdrawn from each member, down every level, and the next forge removes a member no other source includes.
+
+On a member that stays, each attribute falls back to the other sources, and one no other source provides keeps its value.
+
+A complete list covers every member, so it can't stop covering one, and both raise for a source with a complete list. Record that source's member list with `mode: :partial`. `withdraw_members` also raises for a member list that has expired as a whole, which covers no member; withdraw the source from the owner instead. `place.member_coverage(:tenants, business_directory, id: 7)` says how the source's member list covers a member: `:include`, `:exclude`, `:expired` or nil. It says `:expired` for an inclusion in a complete list that has expired, too.
+
 ### How it works
 
 Each source's member list for an association is one data entry on the owner, named after the association:
@@ -1252,6 +1268,7 @@ The withdrawn keys exist because LaForge leaves alone rows that no member list h
     place.source_values(:tenants)        # => { business_directory => [{ 'id' => 7, 'name' => 'Corner Café' }], ... }, including what member lists hold for members not yet recorded on
     Place.source_values(:tenants, records: places)                  # the same for many records, in a constant number of queries
     place.new_member(:tenants, 'draft-1') # => the tenant a forge of this place built for the new member with the token 'draft-1', or nil
+    place.member_coverage(:tenants, business_directory, id: 7) # => :include, :exclude, :expired, or nil when its member list doesn't cover the member
     place.member_sources(:tenants, id: 7)
     # => { membership: map_editor, listed_by: [map_editor, business_directory], excluded_by: [],
     #      attributes: { 'name' => business_directory } }

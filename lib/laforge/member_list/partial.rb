@@ -69,6 +69,27 @@ module LaForge
              expiries: expiries_with(config, key, expiry))
       end
 
+      # Returns the stored value for this member list with its inclusion or exclusion of the member named by the key hash
+      # `member` expiring at `at`, or nil when it doesn't cover the member, as when that has already expired
+      def expiring(config, member, at)
+        key = config.key_of(member)
+        return unless decision(config, key)
+
+        settings = RecordingSettings.new(expiry: Expiring::NONE.merge(expires_at: at))
+        with(expiries: expiries_with(config, key, MemberList.expiry_item(config.key_hash(member), settings, at)))
+      end
+
+      # Returns the stored value for this member list no longer covering the member named by the key hash `member`, as
+      # `forgetting` returns it, and withdrawing it when this member list included it, also by an inclusion that has
+      # expired
+      def withdrawing(config, member)
+        value = forgetting(config, member)
+        return value unless includes?(config, config.key_of(member))
+
+        forgotten = MemberList.new(value)
+        forgotten.with(withdrawn: forgotten.withdrawn | [config.key_hash(member)])
+      end
+
       # Returns the stored value for this member list no longer covering the member named by the key hash `member`. It
       # drops the member's pending items, its expiry, and its tombstone when the member is one, and withdraws the member
       # when this member list included it by an inclusion that has not expired, or withdrew it.

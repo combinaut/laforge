@@ -12,9 +12,10 @@ module LaForge
   # includes the member, and is then recorded on the member as the source's entries, like attributes recorded on the
   # member directly. So nothing is created for a member membership excludes, and a member's attributes are resolved on
   # the member alone. The owner's forge forges the members it records on or withdraws a source from, and each loaded
-  # member with a loaded entry that newly counts as expired, its own or one on a loaded member below it. That includes
-  # an expiry on a source that fired while recording on the member directly, and then the forge applies that recording's
-  # other values too. Any other member is forged on its own.
+  # member with a loaded entry that stopped counting, its own or one on a loaded member below it (see
+  # `stopped_counting?`). That includes an expiry on a source that fired while recording on the member directly, and
+  # then the forge applies that recording's other values too, and an entry `remove_data_entries` marked on the member.
+  # Any other member is forged on its own.
   #
   # Withdrawing a source from a member marks the source's entries on the member for destruction, and makes each of its
   # member lists for the member's own tracked associations withdraw every member it named. A forge withdraws each source
@@ -56,15 +57,16 @@ module LaForge
       end
 
       # @api private
-      # Whether `record`, or a loaded member below it, has a loaded entry that newly counts as expired: one with an
-      # unsaved expiry that has passed. Reads only what is loaded, so it makes no query.
-      def newly_expired_entry?(record)
+      # Whether `record`, or a loaded member below it, has a loaded entry that stopped counting and no save has written:
+      # one with an unsaved expiry that has passed, or one marked for destruction.
+      # A forge of such a record changes what it forged before. Reads only what is loaded, so it makes no query.
+      def stopped_counting?(record)
         entries = record.association(:data_entries)
-        return true if entries.loaded? && entries.target.any? { |entry| entry.will_save_change_to_expires_at? && entry.expired? }
+        return true if entries.loaded? && entries.target.any? { |entry| (entry.will_save_change_to_expires_at? && entry.expired?) || entry.marked_for_destruction? }
 
         record.class.laforge.associations.each_value.any? do |config|
           association = record.association(config.name.to_sym)
-          association.loaded? && Array.wrap(association.target).any? { |member| newly_expired_entry?(member) }
+          association.loaded? && Array.wrap(association.target).any? { |member| stopped_counting?(member) }
         end
       end
 
@@ -266,16 +268,50 @@ module LaForge
       end
     end
 
-    # Expires at `at` the source's entries on each member that `list`, the source's member list, names. That covers the
-    # source's entries on the member itself and on the member's own members, down every level (see
-    # `Recording#expire_source_entries`). For a new member, the member is the one a forge built for it and the owner has
-    # not saved yet. Every row with a listed key counts, so when several rows share a key, which a forge raises for, the
-    # source's entries on each are expired.
-    def expire_listed_members(list, source_id, at)
-      by_key = config.members_of(owner).group_by { |record| config.record_key(record) }
-      members = list.listed_keys(config).flat_map { |member| config.key_of(member).then { |key| by_key[key] || [created[key]].compact } }
-      preload_for_expiry(members, source_id)
-      members.each { |member| member.laforge.expire_source_entries(source_id, nil, at) }
+    # Has the source's member list stop covering each of `members`, records, key hashes or tombstones, and withdraws the
+    # source from each (see `Recording#withdraw_members`)
+    def withdraw_members(members, source_id)
+      entry = listing_entry(source_id)
+      assert_partial!(entry, source_id, 'withdrawing one would exclude it rather than leave it to other sources')
+      if entry&.expired?
+        raise ArgumentError, "#{owner.class.name}##{config.name}: #{DataSource.find(source_id).key}'s member list has expired as a whole, so it covers no member to withdraw. " \
+                             "Withdraw the source from the #{owner.class.model_name.human.downcase} with withdraw_source, or record its member list again"
+      end
+
+      keys = key_hashes(members, 'withdraw_members')
+      assert_named!(keys, entry, source_id, 'withdraw_members')
+      withdraw_source_from(keys, source_id)
+      entry.value = keys.inject(entry.value) { |value, key_hash| MemberList.new(value).withdrawing(config, key_hash) } if entry
+    end
+
+    # Expires at `at` the source's inclusion or exclusion of each of `members`, records, key hashes or tombstones, and
+    # its entries on each (see `Recording#expire_members`)
+    def expire_members(members, source_id, at)
+      entry = listing_entry(source_id)
+      assert_partial!(entry, source_id, 'an expired inclusion would exclude the member rather than leave it to other sources')
+      keys = key_hashes(members, 'expire_members')
+      assert_named!(keys, entry, source_id, 'expire_members')
+      if entry && !entry.expired?
+        entry.value = keys.inject(entry.value) { |value, key_hash| MemberList.new(value).expiring(config, key_hash, at) || value }
+      end
+      expire_source_from(keys, source_id, at)
+    end
+
+    # Returns how the source's member list covers `member`, a key hash (see `Inspection#member_coverage`)
+    def coverage(member, source_id)
+      entry = listing_entry(source_id)
+      return unless entry
+
+      key = config.key_of(key_hashes([member], 'member_coverage').sole)
+      list = MemberList.new(entry.value)
+      decision = list.recorded_coverage(config, key)
+      decision && (entry.expired? || list.expired?(config, key)) ? :expired : decision
+    end
+
+    # Expires at `at` the source's entries on each member that `keys`, key hashes, name, and on the member's own members,
+    # down every level, as `Recording#expire_source_entries` expires them on the owner
+    def expire_source_from(keys, source_id, at)
+      members_named(keys, source_id).each { |member| member.laforge.expire_source_entries(source_id, nil, at) }
     end
 
     # Returns the expiries in every one of the owner's member lists for the association, as
@@ -290,14 +326,14 @@ module LaForge
     end
 
     # Applies membership to the owner's members in memory, for the owner's save to write. It also forges each loaded
-    # member with an entry that newly counts as expired (see `newly_expired_entry?`), whoever expired it, so a member
+    # member with an entry that stopped counting (see `stopped_counting?`), whoever expired or withdrew it, so a member
     # `expire_data_entries` reached falls back at its owner's forge. When no member list counts, as when every one has
     # expired, the forge applies no membership. In that case it only drops the members earlier forges built and the
     # owner has not saved, and forges those loaded members.
     def forge
       if member_lists.empty?
         discard_created if created.any?
-        config.members_of(owner).select { |member| TrackedAssociation.newly_expired_entry?(member) }.each(&:forge) if association.loaded?
+        loaded_members.select { |member| TrackedAssociation.stopped_counting?(member) }.each(&:forge)
         return
       end
 
@@ -549,6 +585,74 @@ module LaForge
                            'and leaving a member out cannot expire. Record the member list with mode: :partial, or exclude the member from another source'
     end
 
+    # Raises when the association is a has_one, or when the source's member list in `entry` is a complete list, which
+    # covers every member, so changing how it covers one member has `consequence`
+    def assert_partial!(entry, source_id, consequence)
+      return if config.collection? && (entry.nil? || MemberList.new(entry.value).partial?)
+
+      where = "#{owner.class.name}##{config.name}"
+      source = DataSource.find(source_id).key
+      raise ArgumentError, "#{where} is a has_one, whose member list is complete. Call withdraw_source or expire_data_entries for #{source} on the #{owner.class.model_name.human.downcase} instead" unless config.collection?
+
+      raise ArgumentError, "#{where}: #{source} has a complete list, which covers every member, so #{consequence}. Record #{source}'s member list with mode: :partial first"
+    end
+
+    # Returns the source's entry for the association, unless it is marked for destruction
+    def listing_entry(source_id)
+      entry = source_entry(source_id)
+      entry unless entry&.marked_for_destruction?
+    end
+
+    # Returns the key hashes of `members`, records, key hashes or tombstones, cast and checked as a member list's members
+    # are (see `AssociationConfig#normalize_members`). Raises for a hash without the key, naming `call`, the public
+    # method the members were passed to.
+    def key_hashes(members, call)
+      members.each do |member|
+        next if member.is_a?(::ActiveRecord::Base) || member.is_a?(Tombstone)
+
+        given = member.to_h.stringify_keys
+        next if given.key?(AssociationConfig::TOMBSTONE) || config.key.none? { |column| given[column].nil? }
+
+        example = config.key.to_h { |column| [column.to_sym, '...'] }
+        raise ArgumentError, "#{call} names each #{config.klass.model_name.human.downcase} of #{owner.class.name}##{config.name} by #{config.key.to_sentence}, which #{given.inspect} does not give. " \
+                             "Pass the #{config.klass.name} record, its key as #{example.inspect.delete('"')}, or a tombstone"
+      end
+      config.normalize_members(members, attributes: false).map(&:first)
+    end
+
+    # Raises for each of `keys`, key hashes, that names no member of the owner and that the source's member list in
+    # `entry` does not cover either, so `call` would change nothing for it. A tombstone's key is left to the member list.
+    def assert_named!(keys, entry, source_id, call)
+      member_keys = config.members_of(owner).map { |record| config.record_key(record) }.to_set + created.keys
+      list = entry && MemberList.new(entry.value)
+      unknown = keys.reject do |key_hash|
+        key = config.key_of(key_hash)
+        key_hash.key?(AssociationConfig::TOMBSTONE) || member_keys.include?(key) || list&.recorded_coverage(config, key)
+      end
+      return if unknown.empty?
+
+      described = unknown.map { |key_hash| config.describe_key(config.key_of(key_hash)) }.join('; ')
+      raise ArgumentError, "#{call} names #{described} in #{owner.class.name}##{config.name}, but the #{owner.class.model_name.human.downcase} has no such member " \
+                           "and #{DataSource.find(source_id).key}'s member list does not cover #{unknown.one? ? 'it' : 'them'}. Pass members of this #{owner.class.model_name.human.downcase}"
+    end
+
+    # Withdraws the source from each member that `keys`, key hashes, name, as `Recording#withdraw_source` withdraws it
+    # from the owner, so the member's next forge withdraws it from the member's own members
+    def withdraw_source_from(keys, source_id)
+      members_named(keys, source_id).each { |member| member.laforge.withdraw(source_id) }
+    end
+
+    # Returns the members that `keys`, key hashes, name, loading the association, with the source's entries on them
+    # preloaded. For a new member, the member is the one a forge built for it and the owner has not saved yet. Every row
+    # with a named key counts, so when several rows share a key, which a forge raises for, each is returned. A tombstone's
+    # key names no member.
+    def members_named(keys, source_id)
+      by_key = config.members_of(owner).group_by { |record| config.record_key(record) }
+      members = keys.flat_map { |member| config.key_of(member).then { |key| by_key[key] || [created[key]].compact } }
+      preload_source_entries(members, source_id)
+      members
+    end
+
     # Raises when another source's member list includes one of `members`, key hashes the source is to exclude with
     # `tombstone: false`, naming that source. That member list would still name the member once a forge removed it,
     # so the next forge would add it back, or it would name a row that is gone. Every other source's member list counts,
@@ -720,10 +824,10 @@ module LaForge
     end
 
     # Forges each member the forge recorded pending items on or withdrew a source from, and each of `records` with an
-    # entry that newly counts as expired (see `newly_expired_entry?`)
+    # entry that stopped counting (see `stopped_counting?`)
     def forge_members(records)
-      newly_expired = records.select { |record| TrackedAssociation.newly_expired_entry?(record) }
-      (recorded_on + withdraw_from_members(records) + newly_expired).uniq.each(&:forge)
+      changed = records.select { |record| TrackedAssociation.stopped_counting?(record) }
+      (recorded_on + withdraw_from_members(records) + changed).uniq.each(&:forge)
     end
 
     # Withdraws each source whose member list excludes or withdrew a member from that member, for each saved one of
@@ -842,6 +946,11 @@ module LaForge
         changes = record.laforge.forge_diff_with(items)
         config.key_hash(record).merge(changes) if changes.any?
       end
+    end
+
+    # Returns the owner's members when the association is loaded, or none
+    def loaded_members
+      association.loaded? ? config.members_of(owner) : []
     end
 
     # Whether a forge would build the included `member`, which does not exist
@@ -968,9 +1077,9 @@ module LaForge
     end
 
     # Preloads the entries of the saved `members` and, for each of their tracked associations, its members and their
-    # entries on the members the source has a member list for, so expiring issues no per-member query. An association
-    # already loaded is left as it is, with its unsaved changes.
-    def preload_for_expiry(members, source_id)
+    # entries on the members the source has a member list for, so expiring or withdrawing issues no per-member query.
+    # An association already loaded is left as it is, with its unsaved changes.
+    def preload_source_entries(members, source_id)
       saved = members.reject(&:new_record?)
       return if saved.empty?
 

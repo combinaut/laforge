@@ -3,7 +3,7 @@ module LaForge
   module Inspection
     extend ActiveSupport::Concern
 
-    API = %i[data_source? data_source_keys source_values member_sources unlisted_members new_member tombstones membership_expiries].freeze
+    API = %i[data_source? data_source_keys source_values member_sources member_coverage unlisted_members new_member tombstones membership_expiries].freeze
     CLASS_API = %i[source_values].freeze
 
     # Whether the source has entries on this record
@@ -27,6 +27,14 @@ module LaForge
     def member_sources(name, **member)
       reset_resolver_unless_held # selects the ruleset and reads the rules again, unless an enclosing forge holds them
       TrackedAssociation.new(record, self.class.association(name)).member_sources(member.stringify_keys)
+    end
+
+    # Returns how the source's member list for the tracked association `name` covers one member, given by its key:
+    # :include, :exclude, :expired when that inclusion or exclusion, or the whole member list, has expired, or nil when
+    # it doesn't cover the member or the source has no member list. A complete list excludes every member it doesn't
+    # include.
+    def member_coverage(name, source, **member)
+      TrackedAssociation.new(record, self.class.association(name)).coverage(member.stringify_keys, DataSource.normalize_source_id(source))
     end
 
     # Returns the saved members of the tracked association `name` that no member list a forge reads includes, such as
