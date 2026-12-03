@@ -57,12 +57,14 @@ module LaForge
 
     # Returns the active sources in the order they rank for one attribute of this record, or for every attribute when
     # `attribute` is nil, as [{ source:, level:, precedence:, ruleset: }]. An attribute in a group ranks as its group.
-    # The level is the most specific one the source has a rule at, :record_attribute, :record, :model_attribute,
-    # :model or :global, or nil when it has none, and the precedence is that rule's, or nil with a nil level. With a
-    # nil `attribute`, the levels are :record, :model and :global. The ruleset is the one ranked by, nil for the base
-    # rules, at the :record_attribute and :record levels, or with a nil level. Raises for a blank `attribute:`, which
-    # names none. With `include_inactive: true`, also returns the inactive sources, each where it would rank if active.
-    # Forging leaves them out either way, and `source.active` tells them apart.
+    # The level is that of the most specific rule ranking the source, :record_attribute, :record, :model_attribute,
+    # :model or :global, or nil when it has none, and the precedence is that rule's, or nil with a nil level. Where the
+    # record's own rules are skipped for the attribute (see `LaForge.skip_record_levels`), a source is listed at its
+    # next level. With a nil `attribute`, the levels are :record, :model and :global, and nothing is skipped. The
+    # ruleset is the one ranked by, nil for the base rules, at the :record_attribute and :record levels, or with a nil
+    # level. Raises for a blank `attribute:`, which names none. With `include_inactive: true`, also returns the inactive
+    # sources, each where it would rank if active. Forging leaves them out either way, and `source.active` tells them
+    # apart.
     def precedence_order(attribute: nil, include_inactive: false)
       self.class.assert_attribute_named!(attribute, where: "#{record.class.name}#precedence_order", instead: Precedence::EVERY_ATTRIBUTE_ORDER) unless attribute.nil?
       # Not the last forge's resolver, so the ruleset and rules as they are now count

@@ -62,11 +62,11 @@ A concern can declare the models that include it laforged, and a model can then 
     end
   ```
 
-Declare each association, attribute group and `match_by` attribute in one call only. `laforged` raises for a name an earlier call declared, and for a `ruleset_selector:` other than the one an earlier call declared, rather than letting the last call replace the others.
+Declare each association, attribute group and `match_by` attribute in one call only. `laforged` raises for a name an earlier call declared, and for a `ruleset_selector:` or `skip_record_levels:` other than the one an earlier call declared, rather than letting the last call replace the others.
 
 ### Checking declarations against the database
 
-`laforged` reads no database, so an app loads its models, and can create or migrate its database, before the database exists. A declaration that only the database or the member's class shows is wrong, such as an `order_column:` that is not an integer column or an owner with a composite primary key, raises at the first recording or forge on the model instead, even one that records or forges only attributes. `LaForge.verify_declarations!` runs those checks now, for every laforged model that is loaded, or for the models you pass, and raises one `LaForge::DeclarationError` listing each failure, with every error in its `errors`.
+`laforged` reads no database, so an app loads its models, and can create or migrate its database, before the database exists. A declaration that only the database or the member's class shows is wrong, such as an `order_column:` that is not an integer column or an owner with a composite primary key, raises at the first recording or forge on the model instead, even one that records or forges only attributes. `LaForge.verify_declarations!` runs those checks now, for every laforged model that is loaded, or for the models you pass, and raises one `LaForge::DeclarationError` listing each failure, with every error in its `errors`. It also checks a `skip_record_levels:` method name, which the model may define after `laforged` (see [When records should follow the model's order for a while](#when-records-should-follow-the-models-order-for-a-while)).
 
 ```ruby
 # spec/laforge_declarations_spec.rb
@@ -228,7 +228,7 @@ Each call replaces the order at its level. Leaving out `attribute:` sets the ord
 
 Sources rank by level first. A source with a rule at a more specific level outranks every source whose most specific rule is at a less specific level, whatever the numbers; precedences only compare sources with rules at the same level. So a rule always puts its source above the sources without one at that level, and an order set at one level, such as one record's order for an attribute, puts the sources it lists above the rest, which keep the order of the next level down. A source added later lands below every order someone set.
 
-`precedence_order` lists the active sources in rank order (see [Listing inactive sources in a precedence order](#listing-inactive-sources-in-a-precedence-order) for the others), each with the most specific level it has a rule at, named after the call that sets it, `:record_attribute`, `:record`, `:model_attribute`, `:model` or `:global`, the precedence of its rule at that level, and the ruleset the rules at that level come from, `nil` for the base rules and for a record's own rules (see [Rulesets](#rulesets)). Without `attribute:`, it lists the order for every attribute, whose levels are `:record`, `:model` and `:global`. Precedences compare only within a level, so show each with its level, as "record attribute 1 · record 2", rather than ranking sources by the number.
+`precedence_order` lists the active sources in rank order (see [Listing inactive sources in a precedence order](#listing-inactive-sources-in-a-precedence-order) for the others), each with the most specific level it has a rule at (unless that level is skipped, see [When records should follow the model's order for a while](#when-records-should-follow-the-models-order-for-a-while)), named after the call that sets it, `:record_attribute`, `:record`, `:model_attribute`, `:model` or `:global`, the precedence of its rule at that level, and the ruleset the rules at that level come from, `nil` for the base rules and for a record's own rules (see [Rulesets](#rulesets)). Without `attribute:`, it lists the order for every attribute, whose levels are `:record`, `:model` and `:global`. Precedences compare only within a level, so show each with its level, as "record attribute 1 · record 2", rather than ranking sources by the number.
 
   ```ruby
     foo.precedence_order(attribute: :height)
@@ -287,6 +287,25 @@ A record's precedences are saved at once on a saved record, and with a new one o
     foo.record_data_entries({ height: 18 }, source2, precedence: nil) # Back to source2's own precedence
   ```
 
+#### When records should follow the model's order for a while
+
+To have records rank an attribute by the model-wide and global rules for a while, keeping the orders of their own for later, declare `skip_record_levels`. It is called with the record and the name the attribute's rules are stored under, as a String: the attribute's name, its attribute group's name for an attribute in a group, or a tracked association's name. Where it returns a truthy value, the record's own rules are skipped for that attribute, both its rules for the attribute and its rules for every attribute, so the model-wide and global rules decide. A precedence passed with `precedence:` when recording is a rule for the attribute, so it is skipped too. `nil` or `false` leaves the record's own rules applying. LaForge stores nothing for it, so answer from the application's own state.
+
+Declare it as `ruleset_selector` is declared, as the name of a public method the model defines, called with the attribute's name, or a Proc given the record and the attribute's name. A model's own setting replaces the app-wide one, and `false` skips nothing on that model. A subclass keeps its parent's setting, and declaring another one on it raises, `false` included. A lambda that can't take both arguments raises where it's declared, and a method name raises the first time the model is ranked, or from `LaForge.verify_declarations!`, unless the model defines a public method by that name taking one argument, as a method answered through `method_missing` is not called.
+
+  ```ruby
+    LaForge.skip_record_levels = :follows_model_order?                                              # every laforged model
+    class Place < ApplicationRecord
+      laforged skip_record_levels: ->(place, attribute_name) { place.region == 'north' && attribute_name == 'name' } # this model only
+    end
+  ```
+
+The record's rules stay stored, listed by `source_precedences` and `LaForge::PrecedenceRule.for_records`, and can still be set and removed, so once the setting no longer skips them they apply again at the next forge. `precedence_order(attribute:)`, `resolved_entry`, `resolved_source`, `resolved_entries`, `effective_precedence`, `LaForge::DataEntry.in_precedence_order` and `forge_diff` agree with the forge, so `precedence_order(attribute:)` lists a source with a rule of the record's own at the level of the rule that ranks it instead. `precedence_order` without `attribute:` names no one attribute, so it still lists the record's order for every attribute. A record's rules still expire while they are skipped, so an order that ends meanwhile doesn't come back.
+
+A tracked association's members rank their own attributes by their own model's setting. Skipping the owner's record levels for the association doesn't skip the precedence a recording gave its members, unless the members' model skips them too.
+
+LaForge asks each time it ranks a source for an attribute on a record that has a rule of its own for that attribute and source, and never caches the answer, so it can change between forges. A record with no such rule is never asked. A forge can ask more than once for one attribute, so keep the answer cheap. A forge ranks every attribute before it assigns any forged value, so a setting that reads the record's attributes sees them as the forge found them, as `forge_diff` does.
+
 #### Rulesets
 
 An advanced option, which an app with one source order everywhere doesn't need. When groups of records need their sources in different orders, such as places in different regions where a different directory is the authority, give each group a ruleset, which is a named copy of the model-wide and global rules. Sources, data entries and records' own rules are shared; only the orders differ.
@@ -308,10 +327,10 @@ A ruleset selector names each record's ruleset, as a method name or a Proc given
     # => [{ source: business_registry, level: :model_attribute, ruleset: 'north' }, ...]
   ```
 
-- **A record's own rules come first.** Below them, a record whose ruleset has rules ranks by that ruleset's attribute, model-wide and global rules; any other record ranks by the base rules. The two are never mixed. A ruleset is a complete set of orders, so a change to the base rules can't reach a ruleset's records in a way nobody chose there, and removing an order in a ruleset falls back to that ruleset's next level.
+- **A record's own rules come first,** unless skipped (see [When records should follow the model's order for a while](#when-records-should-follow-the-models-order-for-a-while)). Below them, a record whose ruleset has rules ranks by that ruleset's attribute, model-wide and global rules; any other record ranks by the base rules. The two are never mixed. A ruleset is a complete set of orders, so a change to the base rules can't reach a ruleset's records in a way nobody chose there, and removing an order in a ruleset falls back to that ruleset's next level.
 - **The first rule written to a ruleset copies the base rules into it.** Every model-wide and global base rule is copied, in the same transaction as the rule being written, so the ruleset's records rank exactly as before except for that rule. From then on the ruleset keeps its own copy, and doesn't follow later changes to the base rules. `LaForge.fork_ruleset('north')` makes the copy without changing anything, and does nothing for a ruleset that has rules already.
 - **`LaForge.reset_ruleset('north')`** deletes the ruleset's rules, so its records follow the base rules again. `LaForge.rulesets` lists the rulesets that have rules. Rulesets are created as they're used, and are named by Strings or Symbols of at most 100 characters. Names are case-sensitive, so `North` and `north` are two rulesets.
-- **Only model-wide and global rules belong to a ruleset.** A record's own rules apply whatever its ruleset, so the record-level methods take no `ruleset:`.
+- **Only model-wide and global rules belong to a ruleset.** A record's own rules apply whatever its ruleset, unless skipped, so the record-level methods take no `ruleset:`.
 - **Each ruleset is cached apart** inside `LaForge.with_precedence_cache`, and a copy or reset that rolls back is forgotten there too.
 
 ##### When the selector is called

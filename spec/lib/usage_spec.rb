@@ -1342,6 +1342,423 @@ describe 'Usage' do
     end
   end
 
+  # A model that has some records rank an attribute by the model-wide and global rules for a while, as the
+  # application's state says, while the records keep the orders of their own
+  describe 'skipping the record levels' do
+    include ActiveSupport::Testing::TimeHelpers
+
+    around do |example|
+      example.run
+    ensure
+      LaForge.skip_record_levels = nil
+    end
+
+    # The names, as rules are stored under them, of the attributes whose record levels are skipped
+    let(:skipped) { Set.new }
+    let(:model) do
+      names = skipped
+      Class.new(ActiveRecordMock) do
+        def self.name = 'ActiveRecordMock'
+
+        laforged skip_record_levels: ->(_record, attribute_name) { names.include?(attribute_name) }
+      end
+    end
+    let(:record) { model.create!(name: 'Original', count: 1) }
+
+    before do
+      record.record_data_entries({ name: 'From Cadastre', count: 5 }, cadastre)
+      record.record_data_entries({ name: 'From Business Directory', count: 7 }, business_directory)
+      record.record_data_entries({ name: 'From Map Editor', count: 9 }, map_editor)
+      record.save!
+    end
+
+    def ranked(order) = order.map { |item| item.values_at(:source, :level, :precedence) }
+
+    # Returns a model of the mocks' table, laforged in `body`, whose records have the entries the group's record has
+    def model_with_entries(&body)
+      klass = Class.new(ActiveRecordMock) do
+        def self.name = 'ActiveRecordMock'
+      end
+      klass.class_eval(&body)
+      klass.find(record.id)
+    end
+
+    it "ranks the attribute by the model-wide and global rules, with none of the record's rules deleted" do
+      record.update_precedence_order([cadastre], attribute: :name)
+      record.update_precedence_order([business_directory])
+      record.forge!
+      expect(record.reload).to have_attributes(name: 'From Cadastre', count: 7)
+
+      skipped << 'name'
+      record.forge!
+
+      expect(record.reload).to have_attributes(name: 'From Map Editor', count: 7) # the order for every attribute still ranks count
+      expect(record.source_precedences).to eq('name' => { cadastre => 1 }, '' => { business_directory => 1 })
+      expect(LaForge::PrecedenceRule.for_records(ActiveRecordMock).pluck(:attribute_name)).to contain_exactly('name', '')
+    end
+
+    it "ranks by the record's own rules again once the setting no longer skips them" do
+      record.update_precedence_order([cadastre], attribute: :name)
+      skipped << 'name'
+      record.forge!
+      expect(record.reload.name).to eq('From Map Editor')
+
+      skipped.delete('name')
+      record.forge!
+
+      expect(record.reload.name).to eq('From Cadastre')
+    end
+
+    it 'skips nothing where the setting gives nil or false' do
+      answer = nil
+      plain = model_with_entries { laforged skip_record_levels: ->(_record, _attribute_name) { answer } }
+      plain.update_precedence_order([cadastre], attribute: :name)
+      plain.save!
+
+      [nil, false].each do |value|
+        answer = value
+        expect(plain.tap(&:forge!).reload.name).to eq('From Cadastre')
+      end
+      answer = 'yes'
+      expect(plain.tap(&:forge!).reload.name).to eq('From Map Editor')
+    end
+
+    it "ranks by the model's order for the attribute below the record's" do
+      ActiveRecordMock.update_precedence_order([business_directory], attribute: :name)
+      record.update_precedence_order([cadastre], attribute: :name)
+      skipped << 'name'
+      record.forge!
+
+      expect(record.reload.name).to eq('From Business Directory')
+      expect(ranked(record.precedence_order(attribute: :name)).first(2)).to eq([[business_directory, :model_attribute, 1], [map_editor, :global, 33]])
+    end
+
+    it "ranks by the model's order for the attribute in the record's ruleset" do
+      in_north = model_with_entries { laforged ruleset_selector: ->(_record) { 'north' }, skip_record_levels: ->(_record, attribute_name) { attribute_name == 'name' } }
+      ActiveRecordMock.update_precedence_order([business_directory], attribute: :name, ruleset: 'north')
+      in_north.update_precedence_order([cadastre], attribute: :name)
+      in_north.save!
+      in_north.forge!
+
+      expect(in_north.reload.name).to eq('From Business Directory')
+      expect(in_north.precedence_order(attribute: :name).first).to eq(source: business_directory, level: :model_attribute, precedence: 1, ruleset: 'north')
+    end
+
+    it 'skips a precedence passed when recording, which is a rule for the attribute' do
+      record.record_data_entries({ name: 'From Cadastre' }, cadastre, precedence: 100)
+      record.forge!
+      expect(record.reload.name).to eq('From Cadastre')
+
+      skipped << 'name'
+      record.forge!
+
+      expect(record.reload.name).to eq('From Map Editor')
+      expect(record.source_precedences).to eq('name' => { cadastre => 100 })
+    end
+
+    it 'reports the precedence order and resolved entries the forge uses' do
+      record.update_precedence_order([cadastre])
+      record.save!
+      skipped << 'name'
+      cadastre_name = record.data_entries.find { |entry| entry.attribute_name == 'name' && entry.source_id == cadastre.id }
+
+      expect(record.forge_diff).to eq('name' => ['Original', 'From Map Editor'], 'count' => [1, 5])
+      expect(record.forge_diff(through_setters: true)).to eq('name' => ['Original', 'From Map Editor'], 'count' => [1, 5])
+      expect(record.resolved_source(:name)).to eq(map_editor)
+      expect(record.resolved_entry(:name).value).to eq('From Map Editor')
+      expect(record.resolved_entries.transform_values(&:value)).to eq('name' => 'From Map Editor', 'count' => 5)
+      expect(cadastre_name.effective_precedence).to eq(31)
+      expect(LaForge::DataEntry.in_precedence_order(record.data_entries.select { |entry| entry.attribute_name == 'name' }).map(&:source)).to eq([map_editor, business_directory, cadastre])
+      expect(ranked(record.precedence_order(attribute: :name)).first).to eq([map_editor, :global, 33])
+      expect(ranked(record.precedence_order(attribute: :count)).first).to eq([cadastre, :record, 1])
+      expect(ranked(record.precedence_order).first).to eq([cadastre, :record, 1]) # the order for every attribute, which names no one attribute
+    end
+
+    it 'lists an inactive source where it would rank with the record levels skipped' do
+      record.update_precedence_order([map_editor, cadastre], attribute: :name)
+      record.save!
+      skipped << 'name'
+      map_editor.update!(active: false)
+
+      expect(ranked(record.precedence_order(attribute: :name, include_inactive: true)).first(2)).to eq([[map_editor, :global, 33], [business_directory, :global, 32]])
+      expect(record.precedence_order(attribute: :name).map { |item| item[:source] }).not_to include(map_editor)
+    end
+
+    it 'skips the record levels of an unsaved record' do
+      fresh = model.new(name: 'Original')
+      fresh.record_data_entries({ name: 'From Cadastre' }, cadastre, precedence: 100)
+      fresh.record_data_entries({ name: 'From Map Editor' }, map_editor)
+      skipped << 'name'
+
+      expect(fresh.forge_attributes).to eq('name' => 'From Map Editor')
+    end
+
+    it "sets and removes the record's own rules as usual while they are skipped" do
+      skipped << 'name'
+      record.update_attribute_source_precedence(:name, cadastre, 5)
+      record.update_precedence_order([business_directory], attribute: :count)
+      record.save!
+      expect(record.reload.source_precedences).to eq('name' => { cadastre => 5 }, 'count' => { business_directory => 1 })
+      expect(record.tap(&:forge!).reload).to have_attributes(name: 'From Map Editor', count: 7)
+
+      record.update_attribute_source_precedence(:name, cadastre, nil)
+      expect(record.reload.source_precedences).to eq('count' => { business_directory => 1 })
+    end
+
+    it "skips no rule for every attribute where the attribute's name is asked about, so precedence_order without attribute: still lists the record's order" do
+      always = model_with_entries { laforged skip_record_levels: ->(_record, _attribute_name) { true } }
+      always.update_precedence_order([cadastre])
+      always.save!
+
+      expect(always.tap(&:forge!).reload).to have_attributes(name: 'From Map Editor', count: 9)
+      expect(always.precedence_order.first.values_at(:source, :level)).to eq([cadastre, :record])
+      expect(always.precedence_order(attribute: :name).first.values_at(:source, :level)).to eq([map_editor, :global])
+    end
+
+    it 'ends an order on a match while its record levels are skipped' do
+      record.update_precedence_order([cadastre], attribute: :name, expires_on: map_editor, expires_when: :matches)
+      record.save!
+      skipped << 'name'
+      expect(record.tap(&:forge!).reload.name).to eq('From Map Editor') # skipped, not ended
+
+      record.record_data_entries({ name: 'From Cadastre' }, map_editor)
+      record.forge!
+      expect(record.reload.precedence_rules.sole.expired?).to be(true)
+      skipped.delete('name')
+      record.record_data_entries({ name: 'Renamed In Map Editor' }, map_editor)
+      record.forge!
+
+      expect(record.reload.name).to eq('Renamed In Map Editor')
+    end
+
+    it 'never asks about a record with no rules of its own' do
+      asked = []
+      quiet = model_with_entries { laforged skip_record_levels: ->(_record, attribute_name) { asked << attribute_name } }
+      ActiveRecordMock.update_precedence_order([cadastre], attribute: :name)
+      quiet.forge!
+
+      expect(quiet.reload.name).to eq('From Cadastre')
+      expect(asked).to be_empty
+    end
+
+    it 'asks at most twice per entry a forge ranks, for a record with several rules' do
+      asked = []
+      counted = model_with_entries { laforged skip_record_levels: ->(_record, attribute_name) { asked << attribute_name; false } }
+      counted.update_precedence_order([cadastre], attribute: :name)
+      counted.update_precedence_order([business_directory])
+      counted.save!
+      counted.forge!
+
+      expect(asked.size).to be <= 2 * counted.data_entries.size
+      expect(asked.uniq).to contain_exactly('name', 'count')
+    end
+
+    it 'changes nothing on a model without a setting' do
+      plain = ActiveRecordMock.find(record.id)
+      plain.update_precedence_order([cadastre], attribute: :name)
+      plain.forge!
+
+      expect(plain.reload.name).to eq('From Cadastre')
+      expect(ActiveRecordMock.laforge.skip_record_levels).to be_nil
+    end
+
+    it "asks each time it ranks, so one record's answer never reaches another" do
+      other = model.create!(name: 'Original')
+      other.record_data_entries({ name: 'From Cadastre' }, cadastre)
+      other.record_data_entries({ name: 'From Map Editor' }, map_editor)
+      [record, other].each { |each_record| each_record.update_precedence_order([cadastre], attribute: :name) }
+      [record, other].each(&:save!)
+      skipping = other
+      LaForge.skip_record_levels = ->(skipped_record, _attribute_name) { skipped_record.equal?(skipping) }
+      shared = [record, other].map { |each_record| ActiveRecordMock.find(each_record.id) } # ActiveRecordMock has no setting of its own, so the module's applies
+      skipping = shared.last
+
+      LaForge.with_precedence_cache do
+        shared.each(&:forge!)
+        expect(shared.map { |each_record| each_record.reload.name }).to eq(['From Cadastre', 'From Map Editor'])
+
+        skipping = shared.first
+        shared.reverse_each(&:forge!)
+        expect(shared.map { |each_record| each_record.reload.name }).to eq(['From Map Editor', 'From Cadastre'])
+      end
+    end
+
+    it "asks about an attribute in a group by the group's name, as a String" do
+      asked = []
+      grouped = model_with_entries do
+        laforged attribute_groups: { listing: %i[name count] }, skip_record_levels: ->(_record, attribute_name) { asked << attribute_name }
+      end
+      grouped.update_precedence_order([cadastre], attribute: :listing)
+      grouped.save!
+      grouped.forge!
+
+      expect(grouped.reload).to have_attributes(name: 'From Map Editor', count: 9)
+      expect(asked.uniq).to eq(['listing'])
+    end
+
+    describe 'declaring the setting' do
+      # A concern that defines the method a Symbol setting names
+      let(:concern) do
+        Module.new do
+          extend ActiveSupport::Concern
+
+          def follows_model_order?(attribute_name) = attribute_name == 'name'
+        end
+      end
+
+      def name_forged_by(klass)
+        found = klass.find(record.id)
+        found.update_precedence_order([cadastre], attribute: :name)
+        found.save!
+        found.tap(&:forge!).reload.name
+      end
+
+      it 'calls a method the Symbol names, whether a concern included before or after `laforged`, or a parent class, defines it' do
+        mixin = concern
+        before = model_with_entries { include mixin; laforged skip_record_levels: :follows_model_order? }.class
+        after = model_with_entries { laforged skip_record_levels: :follows_model_order?; include mixin }.class
+        parent = Class.new(ActiveRecordMock) { def self.name = 'ActiveRecordMock'; include mixin }
+        child = Class.new(parent) { def self.name = 'ActiveRecordMock'; laforged skip_record_levels: :follows_model_order? }
+
+        expect([before, after, child].map { |klass| name_forged_by(klass) }).to eq(['From Map Editor'] * 3)
+      end
+
+      it 'raises for a Symbol naming a private method, as for one the model does not define, saying what to define' do
+        hidden = model_with_entries do
+          laforged skip_record_levels: :follows_model_order?
+
+          private
+
+          def follows_model_order?(_attribute_name) = true
+        end
+        hidden.update_precedence_order([cadastre], attribute: :name)
+
+        expect { hidden.forge! }.to raise_error(ArgumentError, /ActiveRecordMock's laforged skip_record_levels: names :follows_model_order\?, which is not a public method ActiveRecordMock defines. Define ActiveRecordMock#follows_model_order\? as a public method/)
+      end
+
+      it "reaches a subclass, as with single table inheritance, from its parent's declaration" do
+        subclass = Class.new(model) { def self.name = 'ActiveRecordMock' }
+
+        skipped << 'name'
+        expect(name_forged_by(subclass)).to eq('From Map Editor')
+      end
+
+      it "applies LaForge.skip_record_levels to every model without a setting of its own, and the model's own in its place, false skipping none" do
+        LaForge.skip_record_levels = ->(_record, attribute_name) { attribute_name == 'name' }
+        never = model_with_entries { laforged skip_record_levels: false }.class
+        own = model_with_entries { laforged skip_record_levels: ->(_record, _attribute_name) { false } }.class
+
+        expect(name_forged_by(ActiveRecordMock)).to eq('From Map Editor')
+        expect(name_forged_by(never)).to eq('From Cadastre')
+        expect(name_forged_by(own)).to eq('From Cadastre')
+      end
+
+      it 'calls a method LaForge.skip_record_levels names on every model without a setting of its own' do
+        LaForge.skip_record_levels = :follows_model_order?
+        mixin = concern
+        following = model_with_entries { include mixin }.class
+
+        expect(name_forged_by(following)).to eq('From Map Editor')
+      end
+
+      it "raises at a model's first ranking, naming where it was declared, for a Symbol naming no public method taking the attribute's name" do
+        LaForge.skip_record_levels = :follows_model_order?
+        plain = ActiveRecordMock.find(record.id) # no rules of its own, so nothing would ask the setting
+        expect { plain.forge! }
+          .to raise_error(ArgumentError, /LaForge.skip_record_levels names :follows_model_order\?, which is not a public method ActiveRecordMock defines. Define ActiveRecordMock#follows_model_order\? as a public method taking the attribute's name/)
+        expect { ActiveRecordMock.precedence_order(attribute: :name) }.to raise_error(ArgumentError, /is not a public method ActiveRecordMock defines/)
+
+        no_argument = model_with_entries do
+          laforged skip_record_levels: :follows_model_order?
+
+          def follows_model_order? = true
+        end
+        expect { no_argument.forge! }
+          .to raise_error(ArgumentError, /ActiveRecordMock's laforged skip_record_levels: names :follows_model_order\?, but ActiveRecordMock#follows_model_order\? does not take one argument, and it is called with the attribute's name. Define it as `def follows_model_order\?\(attribute_name\)`/)
+        expect { no_argument.class.precedence_order(attribute: :name) }.to raise_error(ArgumentError, /does not take one argument/)
+      end
+
+      it 'raises for a Symbol the model answers only through method_missing, as it defines no such public method' do
+        missing = model_with_entries do
+          laforged skip_record_levels: :follows_model_order?
+
+          def respond_to_missing?(name, include_private = false) = name == :follows_model_order? || super
+
+          def method_missing(name, *arguments) = name == :follows_model_order? || super
+        end
+        expect(missing).to respond_to(:follows_model_order?)
+
+        expect { missing.forge! }.to raise_error(ArgumentError, /names :follows_model_order\?, which is not a public method ActiveRecordMock defines. Define ActiveRecordMock#follows_model_order\? as a public method/)
+      end
+
+      it "raises when declared for a lambda that cannot take the record and the attribute's name, and accepts a proc, which takes any" do
+        expect { Class.new(ActiveRecordMock) { def self.name = 'OtherMock' }.laforged(skip_record_levels: ->(place) { place.persisted? }) }
+          .to raise_error(ArgumentError, /OtherMock laforged skip_record_levels: is called with the record and the attribute's name, but #<Proc.*\(lambda\)> does not take two arguments. Give it both, as ->\(record, attribute_name\) \{ ... \}/)
+        expect { LaForge.skip_record_levels = ->(_record, _attribute_name, _source) { true } }.to raise_error(ArgumentError, /LaForge.skip_record_levels = is called with the record and the attribute's name/)
+        expect(LaForge.skip_record_levels).to be_nil
+        one_argument = Module.new { def self.follows_model_order?(_record) = true }.method(:follows_model_order?)
+        expect { LaForge.skip_record_levels = one_argument }.to raise_error(ArgumentError, /LaForge.skip_record_levels = is called with the record and the attribute's name, but #<Method.*> does not take two arguments/)
+
+        loose = model_with_entries { laforged skip_record_levels: proc { |_record| true } }
+        loose.update_precedence_order([cadastre], attribute: :name)
+        expect(loose.tap(&:forge!).reload.name).to eq('From Map Editor')
+      end
+
+      it 'accepts the same setting declared again, and raises for a subclass declaring another over its parent\'s, false included' do
+        setting = ->(_record, attribute_name) { attribute_name == 'name' }
+        twice = Class.new(ActiveRecordMock) { def self.name = 'ActiveRecordMock' }
+        expect { 2.times { twice.laforged(skip_record_levels: setting) } }.not_to raise_error
+        expect { 2.times { twice.laforged(skip_record_levels: :follows_model_order?) } }.to raise_error(ArgumentError, /in one call only/)
+
+        [false, ->(_record, _attribute_name) { false }].each do |other|
+          subclass = Class.new(twice) { def self.name = 'ActiveRecordMock' }
+          expect { subclass.laforged(skip_record_levels: other) }
+            .to raise_error(ArgumentError, /ActiveRecordMock `laforged skip_record_levels:` is #{Regexp.escape(other.inspect)}, but an earlier `laforged` call, on ActiveRecordMock or a model it inherits from, declared/)
+        end
+      end
+
+      it 'raises for anything but a Symbol, a Proc or, on a model, false, and for a model declaring another setting than before' do
+        expect { LaForge.skip_record_levels = 'name' }
+          .to raise_error(ArgumentError, /LaForge.skip_record_levels = takes a method name \(Symbol\) or a Proc given the record and the attribute's name, or nil, not String "name"/)
+        expect { LaForge.skip_record_levels = false }.to raise_error(ArgumentError, /not FalseClass false/)
+        expect { Class.new(ActiveRecordMock) { def self.name = 'OtherMock' }.laforged(skip_record_levels: true) }
+          .to raise_error(ArgumentError, /OtherMock laforged skip_record_levels: takes a method name \(Symbol\) or a Proc given the record and the attribute's name, false to skip none, or nil, not TrueClass true/)
+        expect { model.laforged(skip_record_levels: :follows_model_order?) }
+          .to raise_error(ArgumentError, /ActiveRecordMock `laforged skip_record_levels:` is :follows_model_order\?, but an earlier `laforged` call, on ActiveRecordMock or a model it inherits from, declared #<Proc.*Declare ActiveRecordMock's skip_record_levels setting in one call only/)
+      end
+    end
+
+    it "still ends the record's order on a source while its record levels are skipped" do
+      record.update_precedence_order([cadastre], attribute: :name, expires_on: business_directory)
+      record.save!
+      skipped << 'name'
+      expect(record.tap(&:forge!).reload.name).to eq('From Map Editor') # skipped, not ended
+
+      record.record_data_entries({ name: 'Renamed In Business Directory' }, business_directory)
+      record.forge!
+      expect(record.reload.precedence_rules.sole.expired?).to be(true)
+      skipped.delete('name')
+      record.forge!
+
+      expect(record.reload.name).to eq('From Map Editor')
+    end
+
+    it "still ends the record's order at its time while its record levels are skipped" do
+      record.update_precedence_order([cadastre], attribute: :name, expires_at: 1.week.from_now)
+      record.save!
+      skipped << 'name'
+      expect(record.tap(&:forge!).reload.name).to eq('From Map Editor') # skipped, not ended
+
+      travel 8.days do
+        skipped.delete('name')
+        record.reload.forge!
+
+        expect(record.reload.name).to eq('From Map Editor')
+        expect(record.precedence_rules.sole.expired?).to be(true)
+      end
+    end
+  end
+
   # An editor's change that should hold for a while, or until a source provides a different value, after which the
   # record goes back to what its sources say without it
   describe 'expiring a change' do
@@ -2069,7 +2486,7 @@ describe 'Usage' do
             unreachable_lots: {},
             unreachable_zones: {},
             unreachable_category_records: { tombstone_matcher: ->(*) {} }
-          }, attribute_groups: { hours: %i[opens closes] }, match_by: { name: ->(value) { value } }, ruleset_selector: :region
+          }, attribute_groups: { hours: %i[opens closes] }, match_by: { name: ->(value) { value } }, ruleset_selector: :region, skip_record_levels: :follows_model_order?
           place.laforged associations: { keyed_hours: { key: %i[weekday opens] } } # a second call
           shop = define_model('UnreachableShop', place)
           shop.laforged associations: { spare_hours: { key: :weekday } } # a subclass's call
@@ -2110,6 +2527,7 @@ describe 'Usage' do
           expect { declare.(associations: { unreachable_opening_hours: { tombstone_matcher: :first } }) }.to raise_error(ArgumentError, /must respond to call/)
           expect { declare.(attribute_groups: { hours: %i[opens] }) }.to raise_error(ArgumentError, /a group needs at least two/)
           expect { declare.(ruleset_selector: 'region') }.to raise_error(ArgumentError, /takes a method name/)
+          expect { declare.(skip_record_levels: ->(place) { place }) }.to raise_error(ArgumentError, /does not take two arguments/)
           expect { define_place.tap { |model| model.define_method(:forge) {} }.laforged }.to raise_error(ArgumentError, /already defines #forge/)
         end
       end
@@ -2612,7 +3030,8 @@ describe 'Usage' do
         },
         attribute_groups: { location: %i[region number] },
         match_by: { name: ->(value) { value } },
-        ruleset_selector: :region
+        ruleset_selector: :region,
+        skip_record_levels: ->(_place, attribute_name) { attribute_name == 'name' }
       }
     end
 
@@ -2696,6 +3115,35 @@ describe 'Usage' do
       composite.laforged associations: { tenants: { key: :external_id } }
       expect { LaForge.verify_declarations!(composite) }
         .to raise_error(LaForge::DeclarationError, /CompositeKeyedPlace#tenants links its members by a composite key \(CompositeKeyedPlace's composite primary key\)/)
+    end
+
+    it "raises for a skip_record_levels method name the model defines no public method taking the attribute's name for, as its first ranking would" do
+      missing = declare_place('SkippingPlace', skip_record_levels: :follows_model_order?)
+      expect { LaForge.verify_declarations!(missing) }
+        .to raise_error(LaForge::DeclarationError, /SkippingPlace's laforged skip_record_levels: names :follows_model_order\?, which is not a public method SkippingPlace defines/)
+
+      missing.define_method(:follows_model_order?) { true }
+      expect { LaForge.verify_declarations!(missing) }.to raise_error(LaForge::DeclarationError, /SkippingPlace#follows_model_order\? does not take one argument/)
+
+      missing.define_method(:follows_model_order?) { |attribute_name| attribute_name == 'name' }
+      expect { LaForge.verify_declarations!(missing) }.not_to raise_error
+    end
+
+    it 'checks LaForge.skip_record_levels against each model it applies to, a member model included, and every loaded model when given none' do
+      LaForge.skip_record_levels = :follows_model_order?
+      skipping = declare_place('SkippingPlace', associations: { tenants: {} })
+      skipping.define_method(:follows_model_order?) { |attribute_name| attribute_name == 'name' }
+      missing = /LaForge.skip_record_levels names :follows_model_order\?, which is not a public method Tenant defines/
+
+      expect { LaForge.verify_declarations!(skipping) }.not_to raise_error
+      expect { LaForge.verify_declarations!(skipping, Tenant) }.to raise_error(LaForge::DeclarationError, missing)
+      expect { LaForge.verify_declarations! }.to raise_error(LaForge::DeclarationError) { |error|
+        messages = error.errors.map(&:message)
+        expect(messages).to include(missing)
+        expect(messages.grep(/SkippingPlace/)).to be_empty
+      }
+    ensure
+      LaForge.skip_record_levels = nil
     end
 
     it 'raises once for several failures, listing each' do

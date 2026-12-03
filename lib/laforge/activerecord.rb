@@ -10,18 +10,22 @@ module LaForge
     # - attribute_groups: { name => [attributes] }, the model's attribute groups (see AttributeGroups)
     # - ruleset_selector: the model's own ruleset selector, in place of `LaForge.ruleset_selector`. It is a method name
     #   (Symbol), a Proc given the record, or false for the base rules.
+    # - skip_record_levels: the model's own setting for which records' own precedence rules are skipped, in place of
+    #   `LaForge.skip_record_levels`. It is a method name (Symbol), a Proc given the record and the attribute's name, or
+    #   false to skip none.
     # - match_by: { attribute => proc }, each proc taking one value of the attribute and returning its match value (see
     #   ValueMatcher)
     #
     # A model can call it more than once, as when a concern it includes calls it too. Each call adds to what the earlier
     # calls declared, and raises as `Record.declare` does.
-    def laforged(associations: {}, attribute_groups: {}, ruleset_selector: nil, match_by: {})
+    def laforged(associations: {}, attribute_groups: {}, ruleset_selector: nil, skip_record_levels: nil, match_by: {})
       LaForge::ActiveRecord.assert_no_collisions!(self)
       LaForge.assert_ruleset_selector!(ruleset_selector, where: "#{name} laforged ruleset_selector:", model: true)
+      LaForge.assert_skip_record_levels!(skip_record_levels, where: "#{name} laforged skip_record_levels:", model: true)
       configs = LaForge::ActiveRecord.association_options(self, associations).to_h { |name, options| [name, AssociationConfig.new(self, name, **options)] }
       LaForge::ActiveRecord.declare_model(self) unless include?(Model)
 
-      laforge.declare(associations: configs, attribute_groups: attribute_groups, ruleset_selector: ruleset_selector, match_by: match_by)
+      laforge.declare(associations: configs, attribute_groups: attribute_groups, ruleset_selector: ruleset_selector, skip_record_levels: skip_record_levels, match_by: match_by)
       configs.each_value { |config| TrackedAssociation.declare(self, config) }
     end
 
