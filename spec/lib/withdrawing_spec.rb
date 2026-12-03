@@ -222,7 +222,7 @@ describe 'Withdrawing or expiring a source' do
 
     it 'raises a WriterError when a writer raises given the default, once the rest are assigned, so forge! saves nothing' do
       refuse_nil(place, :region)
-      expect { place.forge! { place.expire_data_entries(business_directory, clear: true) } }.to raise_error(LaForge::WriterError, /Place#region= given its default nil, as business_directory stopped providing it, raised ArgumentError/)
+      expect { place.forge! { place.expire_data_entries(business_directory, clear: true) } }.to raise_error(LaForge::WriterError, /Place#region= given its default nil, as business_directory stopped providing it, .*never_clear/)
       expect(place.number).to be_nil
       expect(place.reload).to have_attributes(region: 'north', number: 7)
       expect(directory_entries(place).map(&:expired?)).to all(be(false))
@@ -311,6 +311,61 @@ describe 'Withdrawing or expiring a source' do
       expect(surveyed.reload).to have_attributes(kind: 'kiosk', listed: false)
     end
 
+    describe 'never_clear' do
+      let(:laforged_options) { { never_clear: :publication_status } }
+
+      it 'leaves the value of an attribute the model names, and expires its entry' do
+        cleared = surveyed.expire_data_entries(business_directory, clear: true)
+        expect(surveyed.publication_status).to eq('published')
+        expect(cleared[surveyed]).not_to have_key('publication_status')
+        surveyed.forge!
+        expect(surveyed.reload.publication_status).to eq('published')
+        expect(directory_entries(surveyed).find_by!(attribute_name: 'publication_status')).to be_expired
+      end
+
+      context 'when naming one attribute of a group' do
+        let(:laforged_options) { { never_clear: :survey_code, attribute_groups: { survey: %i[survey_code nickname] } } }
+
+        it 'leaves the whole group alone' do
+          surveyed.nickname = 'The Kiosk'
+          cleared = surveyed.expire_data_entries(business_directory, clear: true)
+          expect(surveyed).to have_attributes(survey_code: 'S-1', nickname: 'The Kiosk', listed: true)
+          expect(cleared[surveyed]).not_to include('survey_code', 'nickname')
+        end
+      end
+
+      context 'when naming a group' do
+        let(:laforged_options) { { never_clear: :survey, attribute_groups: { survey: %i[survey_code nickname] } } }
+
+        it 'names its attributes' do
+          expect(surveyed_place_class.laforge.never_clear).to eq(%w[survey_code nickname])
+        end
+      end
+
+      it "applies a subclass's own declaration to its records only, under STI" do
+        kiosk_class = stub_const('SurveyedKiosk', Class.new(surveyed_place_class) { laforged never_clear: :listed })
+        kiosk = kiosk_class.create!(name: 'Quay Kiosk', kind: 'kiosk')
+        kiosk.forge! { kiosk.record_data_entries({ listed: false, publication_status: 'published' }, business_directory) }
+        expect(kiosk.expire_data_entries(business_directory, clear: true)).to eq({})
+        expect(surveyed.expire_data_entries(business_directory, clear: true)[surveyed]).to include('listed' => true)
+      end
+
+      it 'raises at declaration for a tracked association or a belongs_to, and for a name declared twice' do
+        expect { stub_const('ListedPlace', Class.new(Place)).laforged never_clear: :tenants }.to raise_error(ArgumentError, /ListedPlace `laforged never_clear:` names tenants, a tracked association/)
+        district_place = stub_const('DistrictPlace', Class.new(ActiveRecord::Base) { belongs_to :district, optional: true })
+        expect { district_place.laforged never_clear: :district }.to raise_error(ArgumentError, 'DistrictPlace#district is recorded as district_id; name district_id in `laforged never_clear:` instead')
+        expect { surveyed_place_class.laforged never_clear: :publication_status }.to raise_error(ArgumentError, /never_clear:` declares publication_status, which an earlier `laforged` call already declared/)
+      end
+
+      context 'when naming something the model does not have' do
+        let(:laforged_options) { { never_clear: :status_code } }
+
+        it 'raises at the first clear and from verify_declarations!, not at declaration' do
+          expect { LaForge.verify_declarations!(surveyed_place_class) }.to raise_error(LaForge::DeclarationError, /SurveyedPlace `laforged never_clear:` names status_code, which is not an attribute/)
+          expect { surveyed.expire_data_entries(business_directory, clear: true) }.to raise_error(ArgumentError, /names status_code/)
+        end
+      end
+    end
   end
 
   describe 'expire_data_entries with clear: true on members' do
@@ -376,6 +431,11 @@ describe 'Withdrawing or expiring a source' do
       end
     end
 
+    it "leaves alone what the member's model names in never_clear" do
+      allow(Tenant.laforge).to receive(:never_clear).and_return(%w[street postcode])
+      place.expire_data_entries(business_directory, clear: true)
+      expect(loaded(cafe)).to have_attributes(unit: nil, street: '1 Quay', postcode: 'H1')
+    end
   end
 
   describe "the owner's forge_diff" do

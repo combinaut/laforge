@@ -15,17 +15,20 @@ module LaForge
     #   false to skip none.
     # - match_by: { attribute => proc }, each proc taking one value of the attribute and returning its match value (see
     #   ValueMatcher)
+    # - never_clear: the attributes a call with `clear: true` leaves with their values, as one name or a list. A
+    #   group's name stands for its attributes, and naming one attribute of a group leaves the whole group alone.
     #
     # A model can call it more than once, as when a concern it includes calls it too. Each call adds to what the earlier
     # calls declared, and raises as `Record.declare` does.
-    def laforged(associations: {}, attribute_groups: {}, ruleset_selector: nil, skip_record_levels: nil, match_by: {})
+    def laforged(associations: {}, attribute_groups: {}, ruleset_selector: nil, skip_record_levels: nil, match_by: {}, never_clear: [])
       LaForge::ActiveRecord.assert_no_collisions!(self)
       LaForge.assert_ruleset_selector!(ruleset_selector, where: "#{name} laforged ruleset_selector:", model: true)
       LaForge.assert_skip_record_levels!(skip_record_levels, where: "#{name} laforged skip_record_levels:", model: true)
       configs = LaForge::ActiveRecord.association_options(self, associations).to_h { |name, options| [name, AssociationConfig.new(self, name, **options)] }
       LaForge::ActiveRecord.declare_model(self) unless include?(Model)
 
-      laforge.declare(associations: configs, attribute_groups: attribute_groups, ruleset_selector: ruleset_selector, skip_record_levels: skip_record_levels, match_by: match_by)
+      laforge.declare(associations: configs, attribute_groups: attribute_groups, ruleset_selector: ruleset_selector, skip_record_levels: skip_record_levels, match_by: match_by,
+                      never_clear: never_clear)
       configs.each_value { |config| TrackedAssociation.declare(self, config) }
     end
 
@@ -96,6 +99,35 @@ module LaForge
 
         [attribute.to_s, match_value]
       end
+    end
+
+    # Returns the `never_clear` declared on a model as attribute names, given the names of its tracked associations and
+    # its attribute groups, with a group's name replaced by its attributes. Raises for a tracked association, whose
+    # members a call with `clear: true` reaches instead, and for a belongs_to, which is recorded as its foreign key. Uses
+    # no database, so a model can load without one, and leaves whether the model has each attribute to
+    # `assert_never_clear_attributes!`.
+    def self.never_clear(model, never_clear, association_names, groups)
+      Array.wrap(never_clear).flat_map do |attribute|
+        name = attribute.to_s
+        if association_names.include?(name)
+          raise ArgumentError, "#{model.name} `laforged never_clear:` names #{name}, a tracked association. An expiry with clear: true returns no association to a default; " \
+                               "it reaches the members instead. Name the member model's attributes in its own `laforged never_clear:`"
+        end
+        reflection = model.reflect_on_association(name)
+        raise ArgumentError, "#{model.name}##{name} is recorded as #{reflection.foreign_key}; name #{reflection.foreign_key} in `laforged never_clear:` instead" if reflection&.belongs_to?
+
+        groups.fetch(name) { [name] }
+      end.uniq
+    end
+
+    # Raises unless `model` has each attribute its `never_clear` names, as a column or anything else with a setter.
+    # Reads the model's columns, so it runs at the model's first clear, and from `LaForge.verify_declarations!`.
+    def self.assert_never_clear_attributes!(model)
+      unknown = model.laforge.never_clear.reject { |name| model.attribute_names.include?(name) || model.method_defined?("#{name}=") }
+      return if unknown.empty?
+
+      raise ArgumentError, "#{model.name} `laforged never_clear:` names #{unknown.to_sentence}, which #{unknown.one? ? 'is not an attribute' : 'are not attributes'} of #{model.name}. " \
+                           'Name a column or an attribute with a setter'
     end
 
     # Makes the model laforged, which the first `laforged` call on it or on a model it inherits from does. The model's

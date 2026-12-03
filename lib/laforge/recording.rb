@@ -406,16 +406,18 @@ module LaForge
 
     # Returns to its default (see `Forging#default_of`) the attribute of each of `entries`, the attribute entries a call
     # with `clear: true` expired, with the rest of its group, when no entry that counts provides any of the group any
-    # more. An attribute with no writer, as when its column was removed, is left out. The defaults are assigned through
-    # the writers as a forge assigns, so a writer that raises gives a `WriterError` once the rest are assigned. Adds what
-    # changed, { attribute name => default }, to `cleared` under the record.
+    # more. A group the model's `laforged never_clear:` names any of is left alone, and so is an attribute with no
+    # writer, as when its column was removed. The defaults are assigned through the writers as a forge assigns, so a
+    # writer that raises gives a `WriterError` once the rest are assigned. Adds what changed, { attribute name =>
+    # default }, to `cleared` under the record.
     def return_to_defaults(entries, cleared)
       return if entries.empty?
 
+      LaForge::ActiveRecord.assert_never_clear_attributes!(record.class)
       provided = forging_entries.reject(&:marked_for_destruction?).map(&:attribute_name)
       defaults = entries.each_with_object({}) do |entry, result|
         group = self.class.with_groups(entry.attribute_name)
-        next if group.intersect?(provided)
+        next if group.intersect?(provided) || group.intersect?(self.class.never_clear)
 
         group.each { |attribute_name| result[attribute_name] ||= Default.new(default_of(attribute_name), entry) }
       end

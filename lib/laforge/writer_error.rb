@@ -33,7 +33,8 @@ module LaForge
 
     def defaults_message(record, failures, raised)
       "#{failures.one? ? 'A writer' : "#{failures.size} writers"} of #{record.class.name} #{record.id.inspect} raised while a call with clear: true returned attributes to their defaults: " \
-        "#{raised.join('; ')}. Have #{failures.one? ? 'the writer take its default' : 'the writers take their defaults'}, or rescue LaForge::WriterError and read its errors"
+        "#{raised.join('; ')}. Name #{failures.one? ? 'the attribute' : 'the attributes'} in #{record.class.name}'s `laforged never_clear:`, have the writer take its default, " \
+        'or rescue LaForge::WriterError and read its errors'
     end
   end
 end

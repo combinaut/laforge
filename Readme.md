@@ -66,7 +66,7 @@ Declare each association, attribute group and `match_by` attribute in one call o
 
 ### Checking declarations against the database
 
-`laforged` reads no database, so an app loads its models, and can create or migrate its database, before the database exists. A declaration that only the database or the member's class shows is wrong, such as an `order_column:` that is not an integer column or an owner with a composite primary key, raises at the first recording or forge on the model instead, even one that records or forges only attributes. `LaForge.verify_declarations!` runs those checks now, for every laforged model that is loaded, or for the models you pass, and raises one `LaForge::DeclarationError` listing each failure, with every error in its `errors`. It also checks a `skip_record_levels:` method name, which the model may define after `laforged` (see [When records should follow the model's order for a while](#when-records-should-follow-the-models-order-for-a-while)).
+`laforged` reads no database, so an app loads its models, and can create or migrate its database, before the database exists. A declaration that only the database or the member's class shows is wrong, such as an `order_column:` that is not an integer column or an owner with a composite primary key, raises at the first recording or forge on the model instead, even one that records or forges only attributes. `LaForge.verify_declarations!` runs those checks now, for every laforged model that is loaded, or for the models you pass, and raises one `LaForge::DeclarationError` listing each failure, with every error in its `errors`. It also checks a `skip_record_levels:` method name, which the model may define after `laforged` (see [When records should follow the model's order for a while](#when-records-should-follow-the-models-order-for-a-while)), and that the model has each attribute `never_clear:` names (see [When an attribute should never be cleared](#when-an-attribute-should-never-be-cleared)).
 
 ```ruby
 # spec/laforge_declarations_spec.rb
@@ -566,12 +566,24 @@ The defaults are ordinary unsaved changes on the record, so `place.changes` show
 
 The call returns the attributes to their defaults whole, so the result follows what the sources provide, rather than a mix of some values returned to their defaults and others kept so the record stays valid. A writer that raises for a default raises in a `WriterError` once the call has assigned the others on that record, as a forge does. The call stops at that record: the records and members it had not reached are neither expired nor returned to their defaults, and the ones before keep their changes in memory, so reload the record before calling again. A record the defaults leave invalid, by a validation or a NOT NULL column with no default, fails at the save. `forge!` then saves nothing, so the source's entries stay as they were, and the application can report the record.
 
-To keep an attribute's value when no source provides it, save an explicit value outside the forge. To save an explicit value, remove the entries outside `forge!` and save the value. The entries are deleted on save without the attribute being forged. On a member, save it before its owner's next forge, which would forge the member, as it forges a loaded member with entries marked for destruction.
+To keep an attribute's value when no source provides it, name it as never cleared, or save an explicit value outside the forge. To save an explicit value, remove the entries outside `forge!` and save the value. The entries are deleted on save without the attribute being forged. On a member, save it before its owner's next forge, which would forge the member, as it forges a loaded member with entries marked for destruction.
 
   ```ruby
     place.remove_data_entries(attribute_names: :listed, sources: business_directory)
     place.update!(listed: false)
   ```
+
+#### When an attribute should never be cleared
+
+Some attributes have no meaningful default to go back to, such as a place's publication status, which the application decides by its own rules. Name them in the model's `laforged never_clear:`, and a call with `clear: true` expires the source's entries for them but leaves their values. LaForge names none by default.
+
+  ```ruby
+    class Place < ApplicationRecord
+      laforged never_clear: :publication_status
+    end
+  ```
+
+Naming one attribute of an attribute group, or the group's own name, leaves the whole group alone, as a group is returned to its defaults together or not at all. Each model's own `never_clear:` applies when a call reaches its records as members, and a subclass's `laforged` call adds to its parent's for the subclass's records. Declaring `never_clear:` raises for a tracked association and for a `belongs_to`, which is named by its foreign key, without touching the database. An attribute the model doesn't have raises at the model's first clear, and from `LaForge.verify_declarations!`.
 
 #### When the source provides nil
 

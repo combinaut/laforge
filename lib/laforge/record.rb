@@ -17,11 +17,15 @@ module LaForge
     # - ruleset_selector: its own ruleset selector (see Rulesets)
     # - skip_record_levels: its own setting for which records' own rules are skipped (see `LaForge.skip_record_levels`)
     # - match_by: { attribute name => proc giving a value's match value } (see ValueMatcher)
+    # - never_clear: [attribute names] a call with `clear: true` leaves with their values, a group's name replaced by
+    #   its attributes
     # - value_matchers: { attribute name => ValueMatcher }, filled as matchers are first used
-    class_attribute :model, :associations, :attribute_groups, :ruleset_selector, :skip_record_levels, :match_by, :value_matchers, instance_writer: false, instance_predicate: false
+    class_attribute :model, :associations, :attribute_groups, :ruleset_selector, :skip_record_levels, :match_by, :never_clear, :value_matchers,
+                    instance_writer: false, instance_predicate: false
     self.associations = {}
     self.attribute_groups = {}
     self.match_by = {}
+    self.never_clear = []
     self.value_matchers = {}
 
     API = [Recording::API, Forging::API, Precedence::API, Inspection::API].flatten.uniq.freeze
@@ -49,23 +53,26 @@ module LaForge
       # other than an earlier call's, and then declares nothing. A subclass's call adds to what its parent had declared
       # by then, so what the parent declares afterwards does not reach that subclass. The writers are private, so no
       # caller replaces what another declared.
-      def declare(associations:, attribute_groups:, ruleset_selector:, skip_record_levels:, match_by:)
+      def declare(associations:, attribute_groups:, ruleset_selector:, skip_record_levels:, match_by:, never_clear:)
         attribute_groups = attribute_groups.to_h
         match_by = match_by.to_h
         assert_not_declared!(:associations, associations, declared_associations)
         assert_not_declared!(:attribute_groups, attribute_groups, self.attribute_groups)
         assert_not_declared!(:match_by, match_by, self.match_by)
+        assert_not_declared!(:never_clear, Array.wrap(never_clear).index_with(true), self.never_clear.index_with(true))
         assert_same_setting!(:ruleset_selector, ruleset_selector, 'ruleset selector')
         assert_same_setting!(:skip_record_levels, skip_record_levels, 'skip_record_levels setting')
         associations = declared_associations.merge(associations)
         groups = LaForge::ActiveRecord.attribute_groups(model, self.attribute_groups.merge(attribute_groups), associations.keys)
         match_values = LaForge::ActiveRecord.match_by(model, self.match_by.merge(match_by), associations.keys, groups)
+        never_clear_names = LaForge::ActiveRecord.never_clear(model, self.never_clear + Array.wrap(never_clear), associations.keys, groups)
 
         self.associations = associations
         self.attribute_groups = groups
         self.ruleset_selector = ruleset_selector unless ruleset_selector.nil?
         self.skip_record_levels = skip_record_levels unless skip_record_levels.nil?
         self.match_by = match_values
+        self.never_clear = never_clear_names
         self.value_matchers = {}
       end
 
@@ -89,7 +96,7 @@ module LaForge
       end
       alias to_s inspect
 
-      private :associations=, :attribute_groups=, :ruleset_selector=, :skip_record_levels=, :match_by=, :value_matchers=
+      private :associations=, :attribute_groups=, :ruleset_selector=, :skip_record_levels=, :match_by=, :never_clear=, :value_matchers=
 
       private
 

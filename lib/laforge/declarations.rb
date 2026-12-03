@@ -44,6 +44,7 @@ module LaForge
       checks = model.laforge.declared_associations.each_value.map { |config| -> { config.resolve! } }
       checks += model.laforge.match_by.each_key.map { |attribute| -> { ValueMatcher.assert_attribute!(model, attribute) } }
       checks << -> { LaForge.assert_skip_record_levels_method!(model) }
+      checks << -> { LaForge::ActiveRecord.assert_never_clear_attributes!(model) }
       checks.filter_map do |check|
         check.call
         nil
