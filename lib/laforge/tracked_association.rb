@@ -27,6 +27,8 @@ module LaForge
       # forge changes on its members. Its members are then validated with the owner, as `accepts_nested_attributes_for`
       # has them validated, which a has_one declared without `autosave: true` would otherwise skip.
       def declare(owner_class, config)
+        # Loads the member's class now, unlike Rails' own macros, so the member model is laforged and usable on its own
+        # as soon as its owner is loaded. LaForge's part of loading it reads no database.
         config.klass.laforged unless config.klass.respond_to?(:laforge)
         return if config.reflection.options[:autosave] == true # Rails already added the validations
 

@@ -1986,6 +1986,133 @@ describe 'Usage' do
         expect { declare.(match_by: { parent: ->(value) { value } }) }.to raise_error(ArgumentError, /recorded as parent_id/)
         expect { declare.(match_by: { notes: ->(value) { value } }) }.to raise_error(ArgumentError, /UnreachablePlace has no attribute notes to match/)
       end
+
+      context 'with tracked associations' do
+        # Defines the map models on the unreachable connection, named as `constantize` finds them
+        def define_model(name, superclass = unreachable_base, &body)
+          stub_const(name, Class.new(superclass)).tap { |model| model.class_eval(&body) if body }
+        end
+
+        before do
+          define_model('UnreachableCategory')
+          define_model('UnreachablePlaceCategory') do
+            belongs_to :unreachable_place
+            belongs_to :unreachable_category
+          end
+          define_model('UnreachableOpeningHour') { belongs_to :unreachable_place }
+          define_model('UnreachableUnit') { belongs_to :unreachable_tenant }
+          define_model('UnreachableTenant') do # a member that tracks an association of its own
+            belongs_to :occupiable, polymorphic: true, inverse_of: :unreachable_tenants
+            has_many :unreachable_units
+            laforged associations: { unreachable_units: { key: :code } }
+          end
+          define_model('UnreachableParcelLink') do
+            belongs_to :unreachable_place
+            belongs_to :parcel, polymorphic: true
+          end
+          define_model('UnreachableMarker') { belongs_to :unreachable_place }
+          define_model('UnreachableSpecialMarker', UnreachableMarker) # single table inheritance
+          define_model('UnreachableSign') do
+            self.primary_key = :code
+            belongs_to :unreachable_place
+          end
+          define_model('UnreachableLot') do
+            self.primary_key = %i[unreachable_place_id number]
+            belongs_to :unreachable_place
+          end
+          define_model('UnreachableZone') do
+            query_constraints :unreachable_place_id, :id
+            belongs_to :unreachable_place
+            belongs_to :unreachable_category
+          end
+          define_model('UnreachableCategoryRecord') do # its primary key is also its foreign key to a category
+            self.primary_key = :unreachable_category_id
+            belongs_to :unreachable_place
+            belongs_to :unreachable_category
+          end
+        end
+
+        let(:place) { define_place }
+
+        def define_place
+          define_model('UnreachablePlace') do
+            has_many :unreachable_place_categories, -> { order(:position) }
+            has_many :unreachable_categories, through: :unreachable_place_categories
+            has_many :unreachable_opening_hours, -> { order(:weekday) }
+            has_many :recent_hours, ->(place) { where(updated_at: place.updated_at..) }, class_name: 'UnreachableOpeningHour'
+            has_many :keyed_hours, class_name: 'UnreachableOpeningHour'
+            has_many :spare_hours, class_name: 'UnreachableOpeningHour'
+            has_many :unreachable_tenants, as: :occupiable, inverse_of: :occupiable
+            has_many :numbered_tenants, class_name: 'UnreachableTenant', as: :occupiable, primary_key: :number
+            has_one :unreachable_parcel_link, -> { order(:position) }
+            has_one :first_parcel_link, class_name: 'UnreachableParcelLink'
+            has_one :unreachable_special_marker
+            has_many :unreachable_signs
+            has_many :unreachable_lots
+            has_many :unreachable_zones
+            has_many :unreachable_category_records
+            has_many :composite_hours, class_name: 'UnreachableOpeningHour', foreign_key: %i[unreachable_place_id weekday]
+          end
+        end
+
+        it 'declares each kind of tracked association without querying' do
+          place.laforged associations: {
+            unreachable_place_categories: {},
+            unreachable_opening_hours: { tombstone_matcher: ->(_hour, tombstones) { tombstones.first } },
+            recent_hours: { order_column: false },
+            unreachable_tenants: { key: :registration_number, order_column: :position },
+            numbered_tenants: { key: :registration_number },
+            unreachable_parcel_link: {},
+            first_parcel_link: { order_column: :position },
+            unreachable_special_marker: {},
+            unreachable_signs: { tombstone_matcher: ->(*) {} },
+            unreachable_lots: {},
+            unreachable_zones: {},
+            unreachable_category_records: { tombstone_matcher: ->(*) {} }
+          }, attribute_groups: { hours: %i[opens closes] }, match_by: { name: ->(value) { value } }, ruleset_selector: :region
+          place.laforged associations: { keyed_hours: { key: %i[weekday opens] } } # a second call
+          shop = define_model('UnreachableShop', place)
+          shop.laforged associations: { spare_hours: { key: :weekday } } # a subclass's call
+
+          expect(place.laforge.declared_associations.keys).to eq(%w[unreachable_place_categories unreachable_opening_hours recent_hours unreachable_tenants numbered_tenants
+                                                                     unreachable_parcel_link first_parcel_link unreachable_special_marker unreachable_signs unreachable_lots
+                                                                     unreachable_zones unreachable_category_records keyed_hours])
+          expect(shop.laforge.declared_associations.keys.last).to eq('spare_hours')
+          expect(UnreachableTenant.laforge.declared_associations.keys).to eq(%w[unreachable_units])
+          expect(UnreachableSpecialMarker.laforge.declared_associations).to be_empty
+        end
+
+        it 'declares an owner with query_constraints without querying' do
+          region = define_model('UnreachableRegion') do
+            query_constraints :number, :id
+            has_many :unreachable_opening_hours, primary_key: :id, foreign_key: :unreachable_place_id
+          end
+          region.laforged associations: { unreachable_opening_hours: { key: :weekday } }
+
+          expect(region.laforge.declared_associations.keys).to eq(%w[unreachable_opening_hours])
+        end
+
+        it 'reaches for the database at the first use of a tracked association, and when declarations are verified' do
+          place.laforged associations: { unreachable_place_categories: {}, unreachable_tenants: { order_column: :position } }
+
+          expect { place.laforge.associations }.to raise_error(ActiveRecord::ConnectionNotEstablished)
+          expect { place.laforge.association(:unreachable_tenants) }.to raise_error(ActiveRecord::ConnectionNotEstablished)
+          expect { LaForge.verify_declarations!(place) }.to raise_error(ActiveRecord::ConnectionNotEstablished)
+        end
+
+        it 'still raises at declaration for what needs no database' do
+          declare = ->(**options) { define_place.laforged(**options) }
+
+          expect { declare.(associations: :unreachable_categories) }.to raise_error(ArgumentError, /track its join association instead/)
+          expect { declare.(associations: :nothing) }.to raise_error(ArgumentError, /has no association named nothing/)
+          expect { declare.(associations: :composite_hours) }.to raise_error(ArgumentError, /composite_hours links its members by a composite key/)
+          expect { declare.(associations: { unreachable_parcel_link: { tombstone_matcher: ->(*) {} } }) }.to raise_error(ArgumentError, /it is a has_one/)
+          expect { declare.(associations: { unreachable_opening_hours: { tombstone_matcher: :first } }) }.to raise_error(ArgumentError, /must respond to call/)
+          expect { declare.(attribute_groups: { hours: %i[opens] }) }.to raise_error(ArgumentError, /a group needs at least two/)
+          expect { declare.(ruleset_selector: 'region') }.to raise_error(ArgumentError, /takes a method name/)
+          expect { define_place.tap { |model| model.define_method(:forge) {} }.laforged }.to raise_error(ArgumentError, /already defines #forge/)
+        end
+      end
     end
   end
 
@@ -2455,6 +2582,163 @@ describe 'Usage' do
         LaForge.update_source_precedence(:business_directory, 999)
         expect(business_directory.reload.precedence).to eq(999)
       end
+    end
+  end
+
+  # `laforged` reads no database, so a model loads before its database exists. The checks that need the database run at
+  # first use, or when an application asks for them.
+  describe 'verifying declarations' do
+    # Declares a model on the places table with each kind of tracked association, passing `options` to `laforged`
+    def declare_place(name, **options)
+      stub_const(name, Class.new(ActiveRecord::Base)).tap do |model|
+        model.table_name = 'places'
+        model.has_many :place_categories, -> { order(:position) }, foreign_key: :place_id
+        model.has_many :ordered_place_categories, class_name: 'PlaceCategory', foreign_key: :place_id
+        model.has_many :tenants, as: :occupiable
+        model.has_many :keyed_tenants, class_name: 'Tenant', as: :occupiable
+        model.has_one :marker, as: :markable
+        model.laforged(**options)
+      end
+    end
+
+    let(:every_kind) do
+      {
+        associations: {
+          place_categories: {},
+          ordered_place_categories: { order_column: :position },
+          tenants: { tombstone_matcher: ->(_tenant, tombstones) { tombstones.first } },
+          keyed_tenants: { key: :registration_number, tombstone_matcher: nil },
+          marker: {}
+        },
+        attribute_groups: { location: %i[region number] },
+        match_by: { name: ->(value) { value } },
+        ruleset_selector: :region
+      }
+    end
+
+    it 'declares every kind of association without a query, schema queries included, when the database exists' do
+      ActiveRecord::Base.connection_pool.schema_cache.clear!
+      queries = []
+      ActiveSupport::Notifications.subscribed(->(*, payload) { queries << payload[:sql] }, 'sql.active_record') do
+        declare_place('CountedPlace', **every_kind)
+      end
+
+      expect(queries).to be_empty
+    end
+
+    it 'raises for a tracked association only the database shows is declared wrong at the first recording or forge on the model, whatever the operation' do
+      broken = {
+        /OrderedPlace#ordered_place_categories order_column: "rank" is not a column/ => ['OrderedPlace', { ordered_place_categories: { order_column: :rank } }],
+        /KeyedPlace#keyed_tenants does not use a tombstone_matcher: its members are keyed by registration_number/ =>
+          ['KeyedPlace', { keyed_tenants: { key: :registration_number, tombstone_matcher: ->(*) {} } }],
+        /JoinedPlace#place_categories does not use a tombstone_matcher: its members are keyed by category_id/ => ['JoinedPlace', { place_categories: { tombstone_matcher: ->(*) {} } }]
+      }
+
+      broken.each do |message, (name, associations)|
+        model = declare_place(name, associations: associations)
+        place = model.create!(name: 'Harbor Building')
+        association = associations.keys.first
+        operations = {
+          record_data_entries: -> { place.record_data_entries({ name: 'Harbor Hall' }, cadastre) },
+          forge: -> { place.forge },
+          forge!: -> { place.forge! },
+          forge_diff: -> { place.forge_diff },
+          member_sources: -> { place.member_sources(association, id: 1) },
+          tombstones: -> { place.tombstones(association) },
+          unlisted_members: -> { place.unlisted_members(association) },
+          source_values: -> { model.source_values(association, records: [place]) }
+        }
+        operations.each do |operation, call|
+          expect(&call).to raise_error(ArgumentError, message), "#{name} #{operation}"
+        end
+        expect { LaForge.verify_declarations!(model) }.to raise_error(LaForge::DeclarationError, message)
+      end
+
+    end
+
+    it "raises LaForge's message for an owner with a composite primary key where an operation reads its tracked associations first" do
+      composite = stub_const('CompositeKeyedPlace', Class.new(ActiveRecord::Base))
+      composite.table_name = 'places'
+      composite.primary_key = %i[name number]
+      composite.has_many :tenants, as: :occupiable
+      composite.laforged associations: { tenants: { key: :external_id } }
+
+      # Such an owner can't be laforged at all, and `forge` raises Rails' error on its entries before reading its tracked associations
+      expect { composite.source_values(:tenants, records: []) }.to raise_error(ArgumentError, /CompositeKeyedPlace#tenants links its members by a composite key/)
+      expect { LaForge.verify_declarations!(composite) }.to raise_error(LaForge::DeclarationError, /CompositeKeyedPlace#tenants links its members by a composite key/)
+    end
+
+    it "resolves a subclass's tracked associations, declared on it apart from its parent's" do
+      parent = declare_place('ParentPlace', associations: { place_categories: {} })
+      shop = stub_const('ShopPlace', Class.new(parent))
+      shop.laforged associations: { ordered_place_categories: { order_column: :rank } }
+
+      expect(parent.laforge.associations.keys).to eq(%w[place_categories])
+      expect { shop.laforge.associations }.to raise_error(ArgumentError, /ShopPlace#ordered_place_categories order_column: "rank" is not a column/)
+    end
+
+    it 'passes for valid declarations' do
+      expect { LaForge.verify_declarations!(declare_place('ValidPlace', **every_kind), Place, Tenant) }.not_to raise_error
+    end
+
+    it 'raises for each check that needs the database, as its first use would' do
+      expect { LaForge.verify_declarations!(declare_place('OrderedPlace', associations: { ordered_place_categories: { order_column: :rank } })) }
+        .to raise_error(LaForge::DeclarationError, /OrderedPlace#ordered_place_categories order_column: "rank" is not a column of place_categories/)
+      expect { LaForge.verify_declarations!(declare_place('KeyedPlace', associations: { keyed_tenants: { key: :registration_number, tombstone_matcher: ->(*) {} } })) }
+        .to raise_error(LaForge::DeclarationError, /KeyedPlace#keyed_tenants does not use a tombstone_matcher: its members are keyed by registration_number/)
+      expect { LaForge.verify_declarations!(declare_place('MatchedPlace', match_by: { nickname: ->(value) { value } })) }
+        .to raise_error(LaForge::DeclarationError, /MatchedPlace has no attribute nickname to match/)
+
+      composite = stub_const('CompositeKeyedPlace', Class.new(ActiveRecord::Base))
+      composite.table_name = 'places'
+      composite.primary_key = %i[name number]
+      composite.has_many :tenants, as: :occupiable
+      composite.laforged associations: { tenants: { key: :external_id } }
+      expect { LaForge.verify_declarations!(composite) }
+        .to raise_error(LaForge::DeclarationError, /CompositeKeyedPlace#tenants links its members by a composite key \(CompositeKeyedPlace's composite primary key\)/)
+    end
+
+    it 'raises once for several failures, listing each' do
+      model = declare_place('FaultyPlace', associations: { ordered_place_categories: { order_column: :name }, keyed_tenants: { key: :unit, tombstone_matcher: ->(*) {} } },
+                                           match_by: { nickname: ->(value) { value } })
+
+      expect { LaForge.verify_declarations!(model) }.to raise_error(LaForge::DeclarationError) { |error|
+        expect(error.errors.map(&:message)).to contain_exactly(/order_column: "name" is not a column/, /keyed_tenants does not use a tombstone_matcher/, /has no attribute nickname/)
+        expect(error.message).to start_with("3 laforged declarations are invalid:\n- FaultyPlace")
+      }
+    end
+
+    it 'reports every match_by attribute the model does not have' do
+      model = declare_place('MatchedPlace', match_by: { nickname: ->(value) { value }, motto: ->(value) { value } })
+
+      expect { LaForge.verify_declarations!(model) }.to raise_error(LaForge::DeclarationError) { |error|
+        expect(error.errors.map(&:message)).to eq(['MatchedPlace has no attribute nickname to match. Name a column or an attribute with a setter',
+                                                   'MatchedPlace has no attribute motto to match. Name a column or an attribute with a setter'])
+      }
+    end
+
+    it 'raises for an argument that is not a laforged model' do
+      stub_const('PlainPlace', Class.new(ActiveRecord::Base) { self.table_name = 'places' })
+
+      expect { LaForge.verify_declarations!(PlainPlace) }.to raise_error(ArgumentError, /takes laforged models, not PlainPlace. Declare `laforged` on the model/)
+      expect { LaForge.verify_declarations!('Place') }.to raise_error(ArgumentError, /takes laforged models, not "Place"/)
+    end
+
+    it 'checks every laforged model that is loaded when given none' do
+      declare_place('FaultyPlace', match_by: { nickname: ->(value) { value } })
+
+      expect { LaForge.verify_declarations! }.to raise_error(LaForge::DeclarationError, /FaultyPlace has no attribute nickname to match/)
+    end
+
+    it 'changes nothing' do
+      model = declare_place('ValidPlace', **every_kind)
+      writes = []
+      ActiveSupport::Notifications.subscribed(->(*, payload) { writes << payload[:sql] if payload[:sql].match?(/\A\s*(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)/i) }, 'sql.active_record') do
+        LaForge.verify_declarations!(model)
+      end
+
+      expect(writes).to be_empty
+      expect(model.laforge.association(:place_categories).key).to eq(['category_id'])
     end
   end
 end
