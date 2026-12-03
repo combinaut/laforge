@@ -7,8 +7,8 @@ module LaForge
     has_many :precedence_rules, class_name: 'LaForge::PrecedenceRule', foreign_key: :source_id, dependent: :delete_all
     after_destroy { PrecedenceCache.clear } # its rules are deleted without the callbacks that clear the cache
     after_create { LaForge.place_in_rulesets(self) }
-    after_save { PrecedenceCache.clear if saved_change_to_active? }
-    after_rollback { PrecedenceCache.clear } # so no forge sees an undone change to `active`
+    after_save { saved_change_to_active? ? PrecedenceCache.clear : PrecedenceCache.delete(:sources) }
+    after_rollback { PrecedenceCache.clear } # so no forge or `precedence_order` sees an undone change to a source
     has_one :global_precedence_rule, -> { global }, class_name: 'LaForge::PrecedenceRule', foreign_key: :source_id, autosave: true, inverse_of: :source
 
     validates :key, presence: true, uniqueness: { case_sensitive: false }
@@ -43,7 +43,7 @@ module LaForge
     # the level. Sources that rank equally come in id order. A source with no rule at any level,
     # such as one without a global precedence, comes last with a nil level and precedence.
     def self.precedence_order(attribute, resolver:, record: nil, include_inactive: false)
-      ranked = (include_inactive ? all : active).to_a.map { |source| [source, resolver.rank(record, attribute.to_s, source.id)] }.sort_by { |source, rank| rank.map(&:-@) + [source.id] }
+      ranked = sources_to_rank(include_inactive).map { |source| [source, resolver.rank(record, attribute.to_s, source.id)] }.sort_by { |source, rank| rank.map(&:-@) + [source.id] }
       ranked.map do |source, rank|
         index = rank.index { |precedence| precedence != -Float::INFINITY }
         level = index && PrecedenceRule::LEVELS[index]
@@ -95,6 +95,19 @@ module LaForge
 
       raise ::ActiveRecord::MigrationError, "#{table_name} has no key column. Run `rails generate laforge:source_key` and `rails db:migrate`, which rename its name column to key"
     end
+
+    # Returns the sources `precedence_order` ranks. Inside `LaForge.with_precedence_cache` it reads every source once and
+    # returns new instances at each call, so a change made in memory to one returned earlier reaches no later caller. A
+    # call made in a scope, such as inside `DataSource.where(...).scoping`, reads its own sources, as outside the block,
+    # so the list it caches is never a scope's.
+    def self.sources_to_rank(include_inactive)
+      return (include_inactive ? all : active).to_a unless PrecedenceCache.active? && current_scope.nil?
+
+      rows = PrecedenceCache.fetch(:sources) { with_connection { |connection| connection.select_all(all.arel, "#{name} Load") } }
+      sources = rows.map { |row| instantiate(row) }
+      include_inactive ? sources : sources.select(&:active?)
+    end
+    private_class_method :sources_to_rank
 
     # EXCEPTIONS
     class Invalid < StandardError; end
