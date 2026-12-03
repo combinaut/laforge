@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    combinaut_laforge (1.1.0)
+    combinaut_laforge (1.2.0)
       activemodel (>= 8.1.4.1)
       activerecord (>= 8.1.4.1)
       activesupport (>= 8.1.4.1)
