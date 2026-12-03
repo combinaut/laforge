@@ -1276,6 +1276,8 @@ The withdrawn keys exist because LaForge leaves alone rows that no member list h
     place.forge_diff['tenants']          # => { added: [...], removed: [...], changed: [...] }, and skipped: when any would be; a new member is added as its attributes
   ```
 
+Under `changed:`, the owner's `forge_diff` shows each member that stays and that the forge would change, merged with that member's own `forge_diff`, which shows its own members' changes in turn, down every level. That covers a member with pending items from a member list, a member the forge would withdraw a source from, as after `withdraw_source` or `withdraw_members`, and a member an expiry reached, whose attributes would fall back to another source's value; for each, it shows what the forge would change on the member's own members too. A member no member list would include afterwards is under `removed:`. `forge_diff(through_setters: true)` passes the option on to each member, and a forge with nothing pending diffs no member.
+
 A member's own `data_source_keys` and `data_source?` count only the sources with entries on the member. A source that lists the member without saying anything about it, such as a map editor including it by its member key, is not among them; `member_sources` on the owner names it. So an orphan check that asks whether another source still claims a member should check both.
 
   ```ruby

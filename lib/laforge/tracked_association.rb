@@ -354,15 +354,23 @@ module LaForge
     # list for the association:
     # - added: each member it would build, as its key, or as what the sources say about it for a new member
     # - removed: the key of each member it would remove
-    # - changed: the key of each member whose pending items would change it, merged with those changes
+    # - changed: the key of each member that stays and that the forge would change, merged with its `forge_diff` (see
+    #   `changed_members`)
     # - skipped: present only when it has members, the key of each one it would not build, because it is named by an id
     #   that is not one of the owner's, or because no source described it and it is named by a tombstone's key or is
     #   invalid with its key alone
-    def diff
-      return if member_lists.empty?
+    # When no member list counts, as when every one has expired, it returns only the changes to loaded members, as the
+    # forge forges only those, or nil when there are none. `through_setters` is passed to each member's `forge_diff`.
+    def diff(through_setters: false)
+      if member_lists.empty?
+        changed = changed_members(loaded_members.index_by { |member| config.record_key(member) }, through_setters)
+        return { added: [], removed: [], changed: changed } if changed.any?
+
+        return
+      end
 
       recognize_tombstones(save: false)
-      changed = changed_members
+      changed = changed_members(existing.slice(*included_keys, *undecided), through_setters)
       added, skipped = included.reject { |member| existing.key?(config.key_of(member)) }.partition { |member| buildable?(member) }
 
       {
@@ -833,13 +841,16 @@ module LaForge
     # Withdraws each source whose member list excludes or withdrew a member from that member, for each saved one of
     # `records`. Returns the members a withdrawn source had entries on, which need forging.
     def withdraw_from_members(records)
-      records.select do |record|
-        next false if record.new_record?
+      records.select { |record| withdrawing_sources(record).map { |source_id| record.laforge.withdraw(source_id) }.any? }
+    end
 
-        key = config.record_key(record)
-        withdrawing = member_lists.select { |_, list| list.decision(config, key) == :exclude || list.withdrew?(config, key) }
-        withdrawing.map { |entry, _| record.laforge.withdraw(entry.source_id) }.any?
-      end
+    # Returns the ids of the sources whose member list excludes or withdrew `record`, which the forge withdraws from it
+    # when it is saved
+    def withdrawing_sources(record)
+      return [] if record.new_record?
+
+      key = config.record_key(record)
+      member_lists.filter_map { |entry, list| entry.source_id if list.decision(config, key) == :exclude || list.withdrew?(config, key) }
     end
 
     # Drops from the member lists the pending items of the included members, which the forge has recorded on them. A
@@ -935,15 +946,19 @@ module LaForge
       end
     end
 
-    # Returns the key of each included member that exists and whose pending items would change it, merged with those
-    # changes
-    def changed_members
-      included.filter_map do |member|
-        record = existing[config.key_of(member)]
-        items = pending.fetch(config.key_of(member), [])
-        next unless record && items.any?
+    # Returns the key of each of `records`, { key => member }, that the forge would change, merged with the member's
+    # `forge_diff` once its pending items are replayed and the sources the forge would withdraw from it are withdrawn
+    # (see `Forging#forge_diff_with`), so its own members' changes follow, down every level. That is a member the forge
+    # forges: one with pending items, one a source is withdrawn from, and one with an entry that stopped counting (see
+    # `stopped_counting?`), as when a withdrawal or an expiry reached it. Any other member is not diffed, so a diff
+    # with none of them costs no member's `forge_diff`.
+    def changed_members(records, through_setters)
+      records.filter_map do |key, record|
+        items = pending.fetch(key, [])
+        withdrawing = withdrawing_sources(record)
+        next unless items.any? || withdrawing.any? || TrackedAssociation.stopped_counting?(record)
 
-        changes = record.laforge.forge_diff_with(items)
+        changes = record.laforge.forge_diff_with(items, withdrawing, through_setters: through_setters)
         config.key_hash(record).merge(changes) if changes.any?
       end
     end

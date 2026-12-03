@@ -124,6 +124,88 @@ describe 'Withdrawing or expiring a source' do
     end
   end
 
+  describe "the owner's forge_diff" do
+    include_context 'with tenants'
+
+    def changed(diff, tenant) = diff['tenants'][:changed].find { |member| member['id'] == tenant.id }
+
+    # What the forge changes on the cafe once the business directory is withdrawn from it: its name falls back to the
+    # cadastre's, Monday's hours, which only the business directory listed, go, and Wednesday's fall back too
+    let(:cafe_withdrawn) do
+      { 'id' => cafe.id, 'name' => ['Corner Café', 'Corner Cafe (cadastre)'],
+        'opening_hours' => { added: [], removed: [{ 'day' => 1 }], changed: [{ 'day' => 3, 'opens_at' => ['10:00', '10:30'] }] } }
+    end
+
+    def expect_forged_as_withdrawn
+      place.forge!
+      expect(cafe.reload).to have_attributes(name: 'Corner Cafe (cadastre)', unit: '1A')
+      expect([day(1), day(2).opens_at, day(3).opens_at]).to eq([nil, '09:00', '10:30'])
+    end
+
+    it 'shows what the forge would change after withdraw_source, on the members it keeps and on their members, and the members it removes' do
+      place.withdraw_source(business_directory)
+      diff = place.forge_diff
+      expect(diff['tenants']).to eq(added: [], removed: [{ 'id' => books.id }], changed: [cafe_withdrawn])
+      expect_forged_as_withdrawn
+    end
+
+    it 'shows what the forge would change after withdraw_members, on the member and on its members' do
+      place.withdraw_members(:tenants, cafe, business_directory)
+      expect(place.forge_diff['tenants']).to eq(added: [], removed: [], changed: [cafe_withdrawn])
+      expect_forged_as_withdrawn
+    end
+
+    it 'leaves every entry as it was, so a forge after it gives what the forge alone gives' do
+      place.withdraw_source(business_directory)
+      entries = -> { [loaded(cafe), *loaded(cafe).opening_hours].flat_map { |record| record.data_entries.map { |entry| [entry.id, entry.value, entry.marked_for_destruction?] } } }
+      place.tenants.each { |tenant| tenant.opening_hours.load }
+      before = entries.()
+      place.forge_diff
+      place.forge_diff(through_setters: true)
+      expect(entries.()).to eq(before)
+      expect_forged_as_withdrawn
+    end
+
+    it 'shows the same with through_setters: true' do
+      place.expire_data_entries(business_directory)
+      expect(changed(place.forge_diff(through_setters: true), cafe)).to include('name' => ['Corner Café', 'Corner Cafe (cadastre)'])
+    end
+
+    it 'changes nothing, so a forge after it gives what the forge alone gives' do
+      place.expire_members(:tenants, cafe, business_directory)
+      place.forge_diff
+      place.forge!
+      expect(cafe.reload).to have_attributes(name: 'Corner Cafe (cadastre)', unit: '1A')
+    end
+
+    it 'shows the members expire_members reaches, and no other' do
+      place.expire_members(:tenants, cafe, business_directory)
+      expect(place.forge_diff['tenants'][:changed].map { |member| member['id'] }).to eq([cafe.id])
+    end
+
+    it 'shows the changes when the expired member list was the only one, as the forge forges the loaded members' do
+      LaForge::DataEntry.where(record: place, source_id: cadastre.id).delete_all
+      place.reload.expire_data_entries(business_directory)
+      expect(place.forge_diff['tenants']).to match(added: [], removed: [], changed: [a_hash_including('id' => cafe.id, 'name' => ['Corner Café', 'Corner Cafe (cadastre)'])])
+    end
+
+    it "diffs no member when nothing is pending, so it reads none of the members' entries" do
+      place.tenants.load
+      statements = sql_statements { expect(place.forge_diff['tenants']).to eq(added: [], removed: [], changed: []) }
+      expect(statements.grep(/`record_type` = 'Tenant'/)).to be_empty
+    end
+
+    context 'with a complete list from the other source' do
+      let(:cadastre_mode) { :complete }
+
+      it 'shows the member it keeps changing, and the member it leaves out as removed' do
+        place.withdraw_source(business_directory)
+        expect(place.forge_diff['tenants']).to eq(added: [], removed: [{ 'id' => books.id }], changed: [cafe_withdrawn])
+        expect_forged_as_withdrawn
+      end
+    end
+  end
+
   describe 'withdraw_members' do
     include_context 'with tenants'
 

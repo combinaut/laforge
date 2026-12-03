@@ -35,16 +35,17 @@ module LaForge
     end
 
     # @api private
-    # Returns `forge_diff` as it would be once `pending` is recorded on the record, then restores the record's entries
-    # and rules. `pending` is what its owner's member lists keep pending for it, as
-    # [[source id, attributes, recorded_at, edit, settings], ...].
-    def forge_diff_with(pending)
+    # Returns `forge_diff` as it would be once `pending` is recorded on the record and the sources `withdrawn`, ids, are
+    # withdrawn from it, as its owner's forge would do, then restores the record's entries and rules. `pending` is what
+    # its owner's member lists keep pending for it, as [[source id, attributes, recorded_at, edit, settings], ...].
+    def forge_diff_with(pending, withdrawn = [], through_setters: false)
       entries = record.data_entries.to_a
       values = entries.to_h { |entry| [entry, [entry.attributes.slice('value', 'recorded_at', *Expiring::COLUMNS), entry.remade_state, entry.marked_for_destruction?]] }
       rules = record.precedence_rules.to_a # recording builds, changes and expires rules, which the owner's next save writes
       settings = rules.to_h { |rule| [rule, [rule.attributes.slice('precedence', 'recorded_at', *Expiring::COLUMNS), rule.remade_state, rule.marked_for_destruction?]] }
       replay_pending(pending)
-      forge_diff
+      withdrawn.each { |source_id| withdraw(source_id) }
+      forge_diff(through_setters: through_setters)
     ensure
       record.data_entries.target.replace(entries)
       values.each { |entry, (attributes, remade, marked)| entry.assign_attributes(attributes); entry.remade_state = remade; LaForge::ActiveRecord.set_marked_for_destruction(entry, marked) }
@@ -230,7 +231,7 @@ module LaForge
 
       names = forge_options[:attributes] ? Array.wrap(forge_options[:attributes]).map(&:to_s) : associations.keys # limited as `forge` limits them
       associations.slice(*names).each do |name, config|
-        association_diff = TrackedAssociation.new(record, config).diff
+        association_diff = TrackedAssociation.new(record, config).diff(through_setters: through_setters)
         diff[name] = association_diff if association_diff
       end
 
