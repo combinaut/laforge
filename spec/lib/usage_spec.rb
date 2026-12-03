@@ -342,6 +342,144 @@ describe 'Usage' do
     end
   end
 
+  # A page that lists every field of a record calls `precedence_order` once a field inside `LaForge.with_precedence_cache`
+  describe 'caching the precedence order' do
+    before { record.update_source_precedence(cadastre, 1) }
+
+    def queries(&block)
+      list = []
+      ActiveSupport::Notifications.subscribed(->(*, payload) { list << payload[:sql] unless payload[:name] == 'SCHEMA' }, 'sql.active_record', &block)
+      list
+    end
+
+    def source_queries(&block) = queries(&block).grep(/FROM `?laforge_data_sources`?/)
+
+    def ranked(order) = order.map { |item| item.values_at(:source, :level, :precedence) }
+
+    # Each form of the call, on the record and on the model
+    def each_order(record)
+      [
+        record.precedence_order, record.precedence_order(attribute: :name), record.precedence_order(attribute: :name, include_inactive: true),
+        ActiveRecordMock.precedence_order, ActiveRecordMock.precedence_order(attribute: :name), ActiveRecordMock.precedence_order(attribute: :name, include_inactive: true)
+      ]
+    end
+
+    it 'reads the sources and rules once, however many times each form is called' do
+      record.reload
+      LaForge.with_precedence_cache do
+        first = queries { each_order(record) }
+        repeated = queries { 5.times { each_order(record) } }
+
+        expect(first).not_to be_empty
+        expect(repeated).to be_empty
+      end
+    end
+
+    it 'reads the sources at each call outside the block' do
+      record.reload
+      expect(source_queries { 5.times { each_order(record) } }.size).to eq(5 * 6)
+    end
+
+    it 'returns what it returns outside the block' do
+      uncached = each_order(record.reload).map { |order| ranked(order) }
+      cached = LaForge.with_precedence_cache { 2.times.map { each_order(record).map { |order| ranked(order) } } }
+
+      expect(cached).to eq([uncached, uncached])
+    end
+
+    it 'sees a source deactivated, given another precedence or another key through LaForge inside the block' do
+      LaForge.with_precedence_cache do
+        record.precedence_order(attribute: :name)
+        ActiveRecordMock.precedence_order(attribute: :name)
+
+        map_editor.update!(active: false)
+        expect(record.precedence_order(attribute: :name).map { |item| item[:source] }).to eq([cadastre, business_directory])
+        expect(ActiveRecordMock.precedence_order(attribute: :name, include_inactive: true).first[:source]).to have_attributes(key: 'map_editor', active: false)
+
+        business_directory.update!(precedence: 40)
+        expect(ranked(ActiveRecordMock.precedence_order(attribute: :name))).to eq([[business_directory, :global, 40], [cadastre, :global, 31]])
+
+        cadastre.update!(key: 'national_cadastre')
+        expect(record.precedence_order(attribute: :name).first[:source].key).to eq('national_cadastre')
+      end
+    end
+
+    # A regression guard: the source's global rule clears the cache whether or not the sources are cached
+    it 'sees a source created inside the block' do
+      LaForge.with_precedence_cache do
+        record.precedence_order(attribute: :name)
+        geocoder = LaForge::DataSource.create!(key: 'geocoder', precedence: 50)
+
+        expect(record.precedence_order(attribute: :name).map { |item| item[:source] }).to eq([cadastre, geocoder, map_editor, business_directory])
+      end
+    end
+
+    it 'does not see a source changed outside LaForge until the block ends' do
+      LaForge.with_precedence_cache do
+        ActiveRecordMock.precedence_order(attribute: :name)
+        LaForge::DataSource.where(id: map_editor.id).update_all(active: false) # e.g. by SQL from another process
+
+        expect(ActiveRecordMock.precedence_order(attribute: :name).first[:source]).to eq(map_editor)
+      end
+      expect(ActiveRecordMock.precedence_order(attribute: :name).first[:source]).to eq(business_directory)
+    end
+
+    it 'sees a source saved without a precedence inside the block' do
+      LaForge.with_precedence_cache do
+        record.precedence_order(attribute: :name)
+        geocoder = LaForge::DataSource.new(key: 'geocoder')
+        geocoder.save(validate: false) # no global rule is saved, so nothing else clears the cache
+
+        expect(ranked(record.precedence_order(attribute: :name)).last).to eq([geocoder, nil, nil])
+      end
+    end
+
+    it 'forgets a change to a source made in a transaction that rolls back' do
+      LaForge.with_precedence_cache do
+        ActiveRecord::Base.transaction(requires_new: true) do
+          cadastre.update!(key: 'national_cadastre')
+          expect(record.precedence_order(attribute: :name).first[:source].key).to eq('national_cadastre')
+          raise ActiveRecord::Rollback
+        end
+
+        expect(record.precedence_order(attribute: :name).first[:source].key).to eq('cadastre')
+      end
+    end
+
+    it "keeps the cached rules when a source's key changes, so forging reads them no more" do
+      other = ActiveRecordMock.create!(name: 'Other')
+      rule_reads = []
+      LaForge.with_precedence_cache do
+        record.reload.forge
+        cadastre.update!(key: 'national_cadastre')
+        other.reload
+        ActiveSupport::Notifications.subscribed(->(*, payload) { rule_reads << payload[:sql] if payload[:sql].match?(/\A\s*SELECT.*laforge_precedence_rules.*record_type`? = ''/m) }, 'sql.active_record') do
+          other.forge
+        end
+      end
+
+      expect(rule_reads).to be_empty
+    end
+
+    it "ranks only a scoped call's sources, and caches the unscoped list for every other call" do
+      LaForge.with_precedence_cache do
+        scoped = LaForge::DataSource.where(key: 'cadastre').scoping { record.precedence_order(attribute: :name) }
+
+        expect(scoped.map { |item| item[:source] }).to eq([cadastre])
+        expect(record.precedence_order(attribute: :name).map { |item| item[:source] }).to eq([cadastre, map_editor, business_directory])
+        expect(LaForge::DataSource.where(key: 'map_editor').scoping { ActiveRecordMock.precedence_order(attribute: :name) }.map { |item| item[:source] }).to eq([map_editor])
+      end
+    end
+
+    it 'returns sources that a change made in memory to one returned earlier does not reach' do
+      LaForge.with_precedence_cache do
+        ActiveRecordMock.precedence_order(attribute: :name).first[:source].key = 'changed_in_memory'
+
+        expect(ActiveRecordMock.precedence_order(attribute: :name).first[:source].key).to eq('map_editor')
+      end
+    end
+  end
+
   describe 'model-wide precedence' do
     before do
       record.record_data_entries({ name: 'From Cadastre', count: 5 }, cadastre)

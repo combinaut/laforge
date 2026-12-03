@@ -50,6 +50,22 @@ describe 'Rulesets' do
       expect(forged_name(north_place)).to eq('From Map Editor')
     end
 
+    # A regression guard: the sources are cached once for every ruleset, as each ruleset's rules are cached apart
+    it "gives each record and the model the precedence order of its own ruleset inside LaForge.with_precedence_cache" do
+      LaForge.ruleset_selector = :region
+      [north_place, south_place].each(&:reload)
+      first_three = ->(order) { order.first(3).map { |item| [item[:source], item[:level], item[:ruleset]] } }
+
+      LaForge.with_precedence_cache do
+        2.times do
+          expect(first_three.call(north_place.precedence_order(attribute: :name))).to eq([[cadastre, :model_attribute, 'north'], [map_editor, :global, 'north'], [business_directory, :global, 'north']])
+          expect(first_three.call(south_place.precedence_order(attribute: :name))).to eq([[map_editor, :global, nil], [business_directory, :global, nil], [cadastre, :global, nil]])
+          expect(first_three.call(Place.precedence_order(attribute: :name, ruleset: 'north')).first).to eq([cadastre, :model_attribute, 'north'])
+          expect(first_three.call(Place.precedence_order(attribute: :name)).first).to eq([map_editor, :global, nil])
+        end
+      end
+    end
+
     it 'chooses a ruleset with the app-wide selector, a method name or a Proc given the record' do
       LaForge.ruleset_selector = :region
       expect(forged_name(north_place)).to eq('From Cadastre')

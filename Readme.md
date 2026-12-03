@@ -245,7 +245,7 @@ Sources rank by level first. A source with a rule at a more specific level outra
 
 `source_precedences` lists a record's own rules, and `LaForge::PrecedenceRule.for_records(MyModel)` the rules of a model's records that have rules of their own.
 
-Each forge reads the global and model-wide rules. To read them once for a whole import run, wrap it in `LaForge.with_precedence_cache`. Rules changed through LaForge inside the block take effect immediately; rules changed by SQL or another process are seen once the block ends.
+Each forge reads the global and model-wide rules. To read them once for a whole import run, wrap it in `LaForge.with_precedence_cache`. Rules and sources saved or destroyed inside the block take effect immediately; changes that skip callbacks, such as `update_columns` or `update_all`, and changes made by SQL or another process are seen once the block ends.
 
   ```ruby
     LaForge.with_precedence_cache do
@@ -260,6 +260,8 @@ A controller action that updates a record can do the same, which helps when it f
       around_action(only: :update) { |_controller, action| LaForge.with_precedence_cache(&action) }
     end
   ```
+
+A page that calls `precedence_order` for each of a record's fields can do the same, so the sources and rules are read once for the page rather than at each call.
 
 Sources never tie in the global order, since a unique index keeps each source's own precedence unique. Two sources can share a precedence at a more specific level, such as two model-wide rules of 3 for the same attribute, and are then ranked by their own precedence. `LaForge::DataSource.by_precedence` lists sources highest first and `LaForge::DataSource.maximum_precedence` returns the highest.
 
