@@ -1218,13 +1218,31 @@ When values from a source are recorded on a member directly and a complete list 
 When an import no longer provides a record at all, choose between three things, as for attributes:
 
 - **Retract what the source said:** `withdraw_source` destroys the source's attribute entries and withdraws every member it listed, so the next forge removes those members unless another source includes them. What its member lists said about members not yet recorded on them is dropped, and the next forge withdraws the source from every member another source keeps, as above.
-- **Stop using what the source said, and keep it:** `expire_data_entries` expires the source's member lists and its entries on the members they name, and removes no member (see [When the expired source listed members](#when-the-expired-source-listed-members)).
+- **Stop using what the source said, and keep it:** `expire_data_entries` expires the source's member lists and its entries on the members they name, and removes no member (see [When the expired source listed members](#when-the-expired-source-listed-members)). For chosen members only, see [When a source stops providing some members](#when-a-source-stops-providing-some-members).
 - **Stop tracking what the source said:** destroying the source's entries leaves the association as it is. The members the source added stay, as attribute values stay when their entries are destroyed, and are treated from then on as rows no member list has named, which every member list leaves alone.
 
   ```ruby
     place.withdraw_source(business_registry)
     place.forge!
   ```
+
+#### When a source stops providing some members
+
+`expire_members` stops using what the source said about chosen members of one tracked association, and keeps it, as `expire_data_entries` does for the whole record. The source's inclusion or exclusion of each member expires, staying an inclusion or an exclusion, as an expiry given in an edit does, and so do the source's entries on the member, down every level. The source's other members stay as they are. Members are given as records, key hashes or tombstones, checked as a member list checks them, so a member a forge built and the owner has not saved can't be named yet.
+
+  ```ruby
+    expired = [corner_cafe, harbor_books]
+    place.forge! { place.expire_members(:tenants, expired, business_directory) }
+    (place.unlisted_members(:tenants) & expired).each(&:archive!) # those no member list includes
+  ```
+
+Other sources decide each member's membership once the source's coverage of it has expired. Its attributes fall back to their entries when the owner is forged before it is saved, as in the example; after the save, forging the member does it. An attribute no other source provides keeps its value. A member only the source included stays, as a row no member list includes, for the importer to remove (see [When the application destroys a member](#when-the-application-destroys-a-member)). A member the source's member list doesn't cover keeps that, and so does every member of a member list that has expired as a whole; only the source's entries on it expire.
+
+The source's member list counts for the member again once the source lists it again. A partial list the source records later without the member withdraws it, as it withdraws any member it used to include, so the next forge removes it unless another source includes it. Expiring doesn't end what other sources' expiries wait on; only a recording from the source does.
+
+The owner's save writes the expiries, and what expired stays readable through `source_values`.
+
+`expire_members` raises for a has_one, whose member list is complete. To expire what the source provides for it, call `expire_data_entries(source, attributes: [:marker])` on the owner. It also raises for a source whose complete list has not expired, since a complete list covers every member and can't stop covering one. An importer with complete lists records the source's list again without the members it no longer provides, or records it with `mode: :partial` to expire members one by one. A member that is not the owner's and that the source's member list doesn't cover is left alone, as `expire_data_entries` leaves alone what the source never provided, so an importer can pass members a forge has already removed.
 
 ### When the application destroys a member
 

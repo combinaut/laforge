@@ -306,16 +306,22 @@ module LaForge
       end
     end
 
-    # Expires at `at` the source's entries on each member that `list`, the source's member list, names. That covers the
-    # source's entries on the member itself and on the member's own members, down every level (see
-    # `Recording#expire_source_entries`). For a new member, the member is the one a forge built for it and the owner has
-    # not saved yet. Every row with a listed key counts, so when several rows share a key, which a forge raises for, the
-    # source's entries on each are expired.
-    def expire_listed_members(list, source_id, at)
-      by_key = config.members_of(owner).group_by { |record| config.record_key(record) }
-      members = list.listed_keys(config).flat_map { |member| config.key_of(member).then { |key| by_key[key] || [created[key]].compact } }
-      preload_for_expiry(members, source_id)
-      members.each { |member| member.laforge.expire_source_entries(source_id, nil, at) }
+    # Expires at `at` the source's inclusion or exclusion of each of `members`, and its entries on each (see
+    # `Recording#expire_members`)
+    def expire_members(members, source_id, at)
+      assert_collection!(source_id)
+      entry = counting_entry(source_id)
+      assert_partial!(entry, source_id) if entry
+      keys = config.normalize_members(members, attributes: false).map(&:first)
+      value = entry && MemberList.new(entry.value).expiring(config, keys, at)
+      entry.value = value if value
+      expire_source_from(keys, source_id, at)
+    end
+
+    # Expires at `at` the source's entries on each member named in `keys`, a list of key hashes, and on that member's own
+    # members, down every level
+    def expire_source_from(keys, source_id, at)
+      members_named(keys, source_id).each { |member| member.laforge.expire_source_entries(source_id, nil, at) }
     end
 
     # Returns the expiries in every one of the owner's member lists for the association, as
@@ -618,6 +624,39 @@ module LaForge
 
       raise ArgumentError, "#{owner.class.name}##{config.name}: the source has a complete list, which excludes #{described} by leaving it out, " \
                            'and leaving a member out cannot expire. Record the member list with mode: :partial, or exclude the member from another source'
+    end
+
+    def assert_collection!(source_id)
+      return if config.collection?
+
+      source = DataSource.find(source_id).key
+      raise ArgumentError, "#{owner.class.name}##{config.name} is a has_one, whose member list is complete. To expire what #{source} provides for it, " \
+                           "call expire_data_entries('#{source}', attributes: [:#{config.name}]) on the #{owner.class.model_name.human.downcase}"
+    end
+
+    # Raises for a complete list, which covers every member until the source records another
+    def assert_partial!(entry, source_id)
+      return if MemberList.new(entry.value).partial?
+
+      source = DataSource.find(source_id).key
+      raise ArgumentError, "#{owner.class.name}##{config.name}: #{source} has a complete list, which covers every member, so an expired inclusion would exclude the member rather than leave it to other sources. " \
+                           "Record #{source}'s complete list again without the members it no longer provides, or record its member list with mode: :partial"
+    end
+
+    def counting_entry(source_id)
+      entry = source_entry(source_id)
+      entry unless entry.nil? || entry.marked_for_destruction? || entry.expired?
+    end
+
+    # Returns the members named in `keys`, a list of key hashes, loading the association, with the source's entries on them
+    # preloaded. For a new member, the member is the one a forge built for it and the owner has not saved yet. Every row
+    # with a named key counts, so when several rows share a key, which a forge raises for, each is returned. A tombstone's
+    # key names no member.
+    def members_named(keys, source_id)
+      by_key = config.members_of(owner).group_by { |record| config.record_key(record) }
+      members = keys.flat_map { |member| config.key_of(member).then { |key| by_key[key] || [created[key]].compact } }
+      preload_for_expiry(members, source_id)
+      members
     end
 
     # Raises when another source's member list includes one of `members`, key hashes the source is to exclude with
