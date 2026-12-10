@@ -125,7 +125,7 @@ module LaForge
     # row no member list includes (see `unlisted_members`). A forge of the owner before its save forges the members, so
     # their attributes fall back to the other sources' entries; one no other source provides keeps its value. The
     # owner's save writes the expiries, and `source_values` still reads them. Recording the member from the source again
-    # replaces the expiry, and a partial list from the source that leaves the member out withdraws it.
+    # replaces the expiry, and a partial list the source records later without the member doesn't withdraw it.
     # Members are records, key hashes or tombstones. A member the source's member list doesn't cover keeps that, and
     # only the source's entries on it expire; so does every member when the source's member list has expired as a
     # whole. A member that is neither the owner's nor covered changes nothing. Raises for a has_one, and for a source

@@ -177,14 +177,52 @@ describe 'Expiring members' do
       expect(listed_by(place.reload, :tenants, id: cafe.id)).to contain_exactly(business_directory, cadastre)
     end
 
-    it 'has a later partial list without the member withdraw it, so the forge removes it unless another source includes it' do
+    it 'leaves a member whose inclusion expired to a later partial list without it, so a member only the source included stays as a row no member list names' do
       place.forge! { place.expire_members(:tenants, [cafe, books], business_directory) }
       travel_to(1.minute.from_now) do
         place.reload.forge! { place.record_data_entries({ tenants: { include: [] } }, business_directory, mode: :partial) }
       end
+      expect(Tenant.exists?(books.id)).to be(true)
+      expect(place.reload.unlisted_members(:tenants)).to eq([books])
+    end
+
+    it 'leaves out of the withdrawals of a later partial list a member whose inclusion an edit gave an expiry that has passed' do
+      place.forge! { place.record_data_entries({ tenants: [{ id: books.id }] }, business_directory, mode: :edit, expires_at: 1.minute.from_now) }
+      travel_to(2.minutes.from_now) do
+        place.reload.forge! { place.record_data_entries({ tenants: { include: [{ id: cafe.id }] } }, business_directory, mode: :partial) }
+      end
+      expect(Tenant.exists?(books.id)).to be(true)
+      expect(place.reload.unlisted_members(:tenants)).to eq([books])
+    end
+
+    it "keeps counting the source's entries on a member whose inclusion an edit gave an expiry that has passed, once a later partial list leaves it out" do
+      place.forge! { place.record_data_entries({ tenants: [{ id: cafe.id }] }, business_directory, mode: :edit, expires_at: 1.minute.from_now) }
+      travel_to(2.minutes.from_now) do
+        place.reload.forge! { place.record_data_entries({ tenants: { include: [{ id: books.id }] } }, business_directory, mode: :partial) }
+        cafe.reload.forge!
+      end
+      expect(listed_by(place.reload, :tenants, id: cafe.id)).to eq([cadastre])
+      expect(cafe.reload.name).to eq('Corner Café') # the directory's, which still outranks the cadastre's
+      expect(directory_entries(cafe)).to be_present.and(all(satisfy { |entry| !entry.expired? }))
+    end
+
+    it "gives the values an edit passes with a member its expiry, leaving the source's other entries on the member as they were" do
+      expires_at = 1.minute.from_now
+      place.forge! { place.record_data_entries({ tenants: [{ id: cafe.id, unit: '1C' }] }, business_directory, mode: :edit, expires_at: expires_at) }
+      entries = directory_entries(cafe).index_by(&:attribute_name)
+      expect(entries['unit'].expires_at).to be_within(1.second).of(expires_at)
+      expect(entries['name'].expires_at).to be_nil
+      expect(place.reload.data_entries.membership_expiries(:tenants).find { |item| item[:source_id] == business_directory.id }[:expires_at]).to be_within(1.second).of(expires_at)
+    end
+
+    it "has the source's next complete list without a member remove it when an edit's expiry of its inclusion has passed" do
+      place.forge! { place.record_data_entries({ tenants: [{ id: cafe.id }, { id: books.id }] }, business_directory) }
+      place.forge! { place.reload.record_data_entries({ tenants: [{ id: books.id }] }, business_directory, mode: :edit, expires_at: 1.minute.from_now) }
+      travel_to(2.minutes.from_now) do
+        place.reload.forge! { place.record_data_entries({ tenants: [{ id: cafe.id }] }, business_directory) }
+      end
       expect(Tenant.exists?(books.id)).to be(false)
-      expect(Tenant.exists?(cafe.id)).to be(true)
-      expect(directory_entries(cafe)).to be_empty
+      expect(place.reload.unlisted_members(:tenants)).to be_empty
     end
 
     it "lets another source's exclusion decide the member once the source's inclusion has expired" do
