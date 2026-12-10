@@ -76,6 +76,12 @@ module LaForge
       end
     end
 
+    # Whether a forge reads this entry: it has not expired and its source is active. An attribute of a group also stops
+    # counting when another of its source's entries for the group expires (see `Forging#forging_entries`).
+    def counts_for_forging?
+      !expired? && DataSource.inactive_ids.exclude?(source_id)
+    end
+
     def source_id=(source)
       super DataSource.normalize_source_id(source)
     end

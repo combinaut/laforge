@@ -86,6 +86,12 @@ If your Gemfile uses the old `laforge` gem name, change it to `combinaut_laforge
 
 Upgrade in order, oldest first. From 0.0.1.alpha, follow [Upgrading from 0.0.1.alpha to 1.0](#upgrading-from-001alpha-to-10) before [Upgrading from 1.1](#upgrading-from-11), since its migrations read the sources' `name` column, which the upgrade from 1.1 renames to `key`.
 
+### Upgrading from 1.2
+
+1. Check that each tracked association's member model declares a `belongs_to` that points at the owner as the association does, such as `belongs_to :place` for `has_many :tenants`, or `belongs_to :occupiable, polymorphic: true` for `has_many :tenants, as: :occupiable`. Most models already do. LaForge finds a destroyed member's owner through it (see [When the application destroys a member](#when-the-application-destroys-a-member)). Without one, the owner's tracked associations raise when first used, naming the `belongs_to` to add.
+
+  An association with `primary_key:` needs a `belongs_to` with the same `primary_key:`, even when the member model has another on the same foreign key, such as `belongs_to :place_by_number, class_name: 'Place', foreign_key: :place_id, primary_key: :number` beside `belongs_to :place`.
+
 ### Upgrading from 1.1
 
 1. Check the precedence of sources you create while rulesets are in use. A source created while rulesets are in use takes the precedence it is given in every ruleset, as in the base rules, rather than a place below each ruleset's lowest. Creating one now fails validation when another source holds that precedence in a ruleset. Pass a precedence that is free in every ruleset, or first move that source with `LaForge.update_source_precedence(..., ruleset:)` or reorder the ruleset with `LaForge.update_precedence_order(..., ruleset:)` (see [When the precedence is taken in a ruleset](#when-the-precedence-is-taken-in-a-ruleset)).
@@ -1197,7 +1203,7 @@ A `precedence:` given while recording covers everything the payload says, as it 
 
 ### When a member can't be created
 
-When membership includes a member named by `id` that is no longer one of the owner's members, because it was destroyed or moved after the source named it, the forge skips it, logs a warning and lists it under `skipped:` in `forge_diff`. LaForge does not recreate a record with a given `id`; a source that lists it without one creates a new member.
+When membership includes a member named by `id` that is no longer one of the owner's members, because it was moved, or deleted without callbacks, after the source named it, the forge skips it, logs a warning and lists it under `skipped:` in `forge_diff`. LaForge does not recreate a record with a given `id`; a source that lists it without one creates a new member. A member destroyed with its callbacks is no longer named (see [When the application destroys a member](#when-the-application-destroys-a-member)).
 
 With a key other than the primary key, when membership includes a member that does not exist and no member list says anything about it besides its key, the forge builds the member from its key. This happens when a source lists a member by key alone, and when a member was removed and destroyed, taking what was recorded on it, and membership later includes it again, such as when a map editor undoes an exclusion. If that member is invalid, as an opening hour without a time would be, the forge skips it in the same way, until a source lists it with its attributes.
 
@@ -1218,6 +1224,37 @@ When an import no longer provides a record at all, choose between three things, 
   ```ruby
     place.withdraw_source(business_registry)
     place.forge!
+  ```
+
+### When the application destroys a member
+
+Destroying a member outside a forge, as an importer does with the members `unlisted_members` returns, has every member list on its owner stop naming it, including those of inactive sources and expired ones. The next forge then neither builds it again nor skips it with a warning. What the member lists held pending for it goes too. A destroy through the owner counts too, such as `_destroy` in nested attributes followed by the owner's save, or assigning a has_one another member.
+
+  ```ruby
+    place.unlisted_members(:tenants).each(&:destroy!)
+    place.reload.forge!                                  # no member list names them now
+  ```
+
+- **An exclusion stays**, with its expiry, so a lower precedence source listing the member again doesn't add it back. For a member named by its id, in an association with a `tombstone_matcher:`, the exclusion gets a tombstone, as when a forge removes the member, so the matcher recognizes the member when a source lists it again (see [Removed members that sources list again](#removed-members-that-sources-list-again)). An exclusion with `tombstone: false` goes, as it keeps nothing once its member is gone.
+- **A member the forge removes** leaves the member lists as the forge left them, and **a member destroyed with its owner** leaves them to go with the owner, through whichever association destroys it.
+- **A scoped association** forgets the member only when its scope finds the member, checked before the row goes, so two associations that split one table, such as `where(kind: 'holiday')` and `where.not(kind: 'holiday')`, keep each other's members.
+- **A member list left covering nothing** stays until the owner's next forge destroys it.
+- **An owner loaded before the destroy** keeps the member lists it loaded, unless the member was destroyed through it, as `place.tenants.destroy(tenant)` does. Reload it before forging it. A member list of that owner with unsaved changes of its own is changed in memory, and the owner's save writes both. When the destroy is rolled back, its loaded member lists get their values back.
+- **The owner of the owner** keeps what its member lists hold pending for the owner, such as an `opening_hours:` list for a tenant, until its next forge records it on the owner, which can build the destroyed member again. Forge it before destroying members below it.
+- **Destroying many members** costs, for each member, a query for each scoped association on its owner's foreign key, a write for each member list that names it, and a query to load its owner unless the member was loaded through the owner's association with its inverse set, which Rails doesn't set for a scoped association unless `automatic_scope_inversing` is on. Each changed member list is saved with the destroy, in its transaction, and keeps its `recorded_at`.
+
+LaForge finds the owner through the member's `belongs_to`, which declares the same `primary_key:` as the owner's association, as Rails needs to keep the link. A member model with no such `belongs_to` raises when the owner's tracked associations are first used, naming the `belongs_to` to add. An association with `primary_key:` needs a `belongs_to` with that `primary_key:` even when the member model has another on the same foreign key, such as one by id for another association.
+
+#### When models load on first use
+
+The member's model has the callback once it is laforged, which its owner's `laforged` call does when the owner's model loads. In an application that loads models on first use, such as Rails with `eager_load` off, call `laforged` on the member's model too, so destroying a member before its owner's model has loaded forgets it.
+
+#### When rows are deleted without callbacks
+
+`delete`, `delete_all` and SQL skip the callback, so the member lists go on naming the member. Before the next forge, have each source with a partial list forget it with an edit, and record each complete list again without it:
+
+  ```ruby
+    place.record_data_entries({ tenants: { forget: [{ id: 7 }] } }, map_editor, mode: :edit)
   ```
 
 ### How it works

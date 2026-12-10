@@ -164,6 +164,17 @@ module LaForge
       withdrawn.any? { |member| config.key_of(member) == key }
     end
 
+    # Returns the stored value for this member list without the member with the given key, for a member that no longer
+    # exists. Its inclusion, withdrawal, pending items and expiry go. Its exclusion stays, with its expiry, so lower
+    # precedence sources don't add the member back, unless it was recorded with `tombstone: false`, which keeps nothing
+    # once the member is gone.
+    def forgetting_destroyed(config, key)
+      keeps_exclusion = exclude.any? { |member| config.key_of(member) == key } && !excludes_without_tombstone?(config, key)
+      with(include: others(config, include, key), withdrawn: others(config, withdrawn, key), pending: items_without(config, pending, key),
+           exclude: keeps_exclusion ? exclude : others(config, exclude, key), no_tombstone: others(config, no_tombstone, key),
+           expiries: keeps_exclusion ? expiries : items_without(config, expiries, key))
+    end
+
     # Whether this member list excludes the member with the given key with `tombstone: false`
     def excludes_without_tombstone?(config, key)
       no_tombstone.any? { |member| config.key_of(member) == key }

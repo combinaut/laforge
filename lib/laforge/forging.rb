@@ -170,8 +170,8 @@ module LaForge
     # Returns the entries matching the filters that forging reads, leaving out those of inactive sources and of
     # `except_sources`, and expired ones (see `expired?`)
     def forging_entries(attributes: nil, sources: nil, except_sources: nil)
-      left_out = DataSource.inactive_ids + DataSource.normalize_source_ids(except_sources)
-      filter_data_entries_in_memory(attributes: attributes, sources: sources).reject { |data_entry| left_out.include?(data_entry.source_id) || expired?(data_entry) }
+      left_out = DataSource.normalize_source_ids(except_sources)
+      filter_data_entries_in_memory(attributes: attributes, sources: sources).select { |data_entry| data_entry.counts_for_forging? && left_out.exclude?(data_entry.source_id) && !expired?(data_entry) }
     end
 
     private

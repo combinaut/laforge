@@ -21,6 +21,7 @@ module LaForge
     # - :delete_all: deleted without callbacks once the record is saved
     # - otherwise: detached once the record is saved, by nullifying its foreign key and saving it without validation
     def remove(config, member)
+      member.laforge.removed_by_forge << config
       if %i[destroy destroy_async].include?(config.reflection.options[:dependent])
         member.mark_for_destruction
         @marked_members << member
@@ -32,6 +33,7 @@ module LaForge
     # Adds the removal of a member a forge replaced or dropped once the record is saved, per the association's dependent
     # option (see `write!`), so forging alone writes nothing
     def remove_on_save(config, member)
+      member.laforge.removed_by_forge << config
       @replaced_members << [config, member]
     end
 
@@ -47,6 +49,7 @@ module LaForge
       marked = @marked_members.reject! { |marked_member| marked_member.equal?(member) } # nil when nothing was removed
       LaForge::ActiveRecord.set_marked_for_destruction(member, false) if marked
       replaced = @replaced_members.reject! { |_, replaced_member| replaced_member.equal?(member) }
+      member.laforge.removed_by_forge.delete(config)
       !(marked || replaced).nil?
     end
 

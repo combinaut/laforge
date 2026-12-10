@@ -92,3 +92,4 @@ class ActiveRecordMock < ActiveRecord::Base
 end
 
 AssociationCapabilities.setup! # outside any example, as creating its tables commits
+ForgettingDestroyed.setup!

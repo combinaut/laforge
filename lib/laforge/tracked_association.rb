@@ -80,6 +80,19 @@ module LaForge
         nil
       end
 
+      # @api private
+      # Runs the block, which destroys `record`, then has the member lists of each owner that tracks `record` as a member
+      # stop naming it (see `#forget_destroyed`), so a forge doesn't build it again, as it would for a member named by key
+      # columns. The owners are found before the destroy, through the record's belongs_to associations (see
+      # `tracked_associations`), and so is whether each association's scope holds the record, with one query for each
+      # association that has a scope. Left alone are an association whose scope leaves the record out, and one a forge
+      # removed the record from, whose member lists the forge settled (see `Record#removed_by_forge`).
+      def forgetting_destroyed(record)
+        forgotten = tracked_associations(record).select { |tracked| tracked.holds?(record) }
+        yield
+        forgotten.each { |tracked| tracked.forget_destroyed(record) } if record.destroyed?
+      end
+
       private
 
       # Returns the members of the owners with `owner_keys` (see `AssociationConfig#owner_key`), in the association's
@@ -139,18 +152,45 @@ module LaForge
       # Returns a TrackedAssociation for each tracked association the record belongs to through one of its belongs_to
       # associations. Raises when there is none, naming what it checked.
       def tracked_associations_of(record)
-        checked = []
-        found = record.class.reflect_on_all_associations(:belongs_to).flat_map do |reflection|
-          owner = record.public_send(reflection.name)
-          checked << (owner ? "#{owner.class.name} #{owner.id} through #{reflection.name}" : "#{reflection.name}, which is not set")
-          next [] unless owner.class.respond_to?(:laforge)
-
-          owner.class.laforge.associations.values.select { |config| record.is_a?(config.klass) && config.owner_foreign_key == reflection.foreign_key.to_s }.map { |config| new(owner, config) }
-        end
+        found = tracked_associations(record)
         return found if found.any?
 
+        checked = record.class.reflect_on_all_associations(:belongs_to).map do |reflection|
+          owner = record.public_send(reflection.name)
+          owner ? "#{owner.class.name} #{owner.id} through #{reflection.name}" : "#{reflection.name}, which is not set"
+        end
         raise ArgumentError, "#{record.class.name} is not a member of an association LaForge tracks (checked #{checked.join('; ').presence || 'no belongs_to associations'}). " \
                              "Set its owner first, and declare the association with `laforged associations:` on the owner"
+      end
+
+      # Returns a TrackedAssociation for each tracked association the record belongs to through one of its belongs_to
+      # associations, leaving out an owner being destroyed, whose member lists go with it (see
+      # `LaForge::ActiveRecord.destroying?`). An owner is loaded only when its model, or a model inheriting from it,
+      # tracks the record's model on that foreign key.
+      def tracked_associations(record)
+        record.class.reflect_on_all_associations(:belongs_to).flat_map do |reflection|
+          next [] unless tracked_by_owner_model?(record, reflection)
+
+          owner = record.public_send(reflection.name)
+          next [] if owner.nil? || !owner.class.respond_to?(:laforge) || LaForge::ActiveRecord.destroying?(owner.class, owner.id)
+
+          owner.class.laforge.associations.values.select { |config| tracks?(config, record, reflection) }.map { |config| new(owner, config) }
+        end
+      end
+
+      # Whether the model the belongs_to `reflection` of `record` names, or a model inheriting from it, tracks the record's
+      # model on the reflection's foreign key. Reads no database.
+      def tracked_by_owner_model?(record, reflection)
+        owner_class = reflection.polymorphic? ? record[reflection.foreign_type]&.safe_constantize : reflection.klass
+        return false unless owner_class
+
+        [owner_class, *owner_class.descendants].any? do |model|
+          model.respond_to?(:laforge) && model.laforge.associations.each_value.any? { |config| tracks?(config, record, reflection) }
+        end
+      end
+
+      def tracks?(config, record, reflection)
+        record.is_a?(config.klass) && config.pointed_at_by?(reflection)
       end
     end
 
@@ -287,6 +327,37 @@ module LaForge
           { source_id: entry.source_id, key: item['key'], expires_at: item['expires_at'] && Time.iso8601(item['expires_at']), expires_on_source_id: item['expires_on_source_id'] }
         end
       end
+    end
+
+    # Whether the association holds `record`, which is about to be destroyed: a forge has not removed it, its stored
+    # foreign key points at the owner, compared as the foreign key's column casts it, and the association's scope, when
+    # it has one, finds it, with one query
+    def holds?(record)
+      return false if record.laforge.removed_by_forge.include?(config)
+      return false if record.attribute_in_database(config.owner_foreign_key) != record.class.type_for_attribute(config.owner_foreign_key).cast(config.owner_key(owner))
+
+      config.reflection.scope.nil? || association.scope.exists?(record.id)
+    end
+
+    # Has every member list of the association on the owner stop naming `record`, a destroyed member
+    # (see `MemberList#forgetting_destroyed`), in the member lists of inactive sources and expired ones too. Then a
+    # member keyed by primary key that a partial list still excludes gets a tombstone, as when a forge removes it (see
+    # `entomb`), so a source listing it again is still recognized. Reads only the association's entries. Each changed
+    # entry is saved now, keeping its recorded_at, since its source said nothing new. One with unsaved changes of its
+    # own is changed in memory, for the owner's save to write too. When the destroy is rolled back, the owner's loaded
+    # entries get their values back.
+    def forget_destroyed(record)
+      entries = stored_member_lists
+      values = entries.to_h { |entry| [entry, entry.value] }
+      saved = entries.reject { |entry| entry.new_record? || entry.changed? }
+      key = config.record_key(record)
+      entries.each do |entry|
+        value = MemberList.new(entry.value).forgetting_destroyed(config, key)
+        entry.value = value unless value == entry.value
+      end
+      entomb_member(record, entries, entries.select(&:counts_for_forging?)) if config.tombstone_matcher
+      saved.select(&:changed?).each(&:save!)
+      restore_on_rollback(values, saved) if owner.association(:data_entries).loaded?
     end
 
     # Applies membership to the owner's members in memory, for the owner's save to write. It also forges each loaded
@@ -788,21 +859,42 @@ module LaForge
     # removed row's id, as when MySQL before 8.0 restarts and sets AUTO_INCREMENT to the highest id plus one, and the
     # exclusion would then remove that row. The key also tells an excluded member from a row that went some other way.
     def entomb
-      all_member_lists = owner.laforge.association_member_lists(config, inactive: true)
-      existing.each_value do |record|
-        key = config.record_key(record)
-        excluding = member_lists.reject { |entry, _| entry.marked_for_destruction? }.select { |entry, _| MemberList.new(entry.value).then { |list| list.partial? && list.decision(config, key) == :exclude } }
-        next if excluding.empty?
+      entries = owner.laforge.association_member_lists(config, inactive: true).map(&:first).reject(&:marked_for_destruction?)
+      existing.each_value { |record| entomb_member(record, entries, member_lists.map(&:first)) }
+    end
 
-        tombstone = { AssociationConfig::TOMBSTONE => SecureRandom.hex(8) }
-        item = MemberList.tombstone_item(tombstone, tombstone_attributes(record), Time.current)
-        all_member_lists.each do |entry, _|
-          next if entry.marked_for_destruction?
+    # Gives `record` a tombstone when a partial list among `counting` excludes it by an exclusion that has not expired.
+    # Each of `entries` then names it by the tombstone's key, and each excluding list keeps the tombstone (see `entomb`).
+    def entomb_member(record, entries, counting)
+      key = config.record_key(record)
+      excluding = counting.reject(&:marked_for_destruction?).select { |entry| MemberList.new(entry.value).then { |list| list.partial? && list.decision(config, key) == :exclude } }
+      return if excluding.empty?
 
-          list = MemberList.new(MemberList.new(entry.value).renamed(config, { key => tombstone }))
-          tombstones = excluding.any? { |excluder, _| excluder.equal?(entry) } ? list.tombstones + [item] : list.tombstones
-          value = list.with(tombstones: tombstones)
-          entry.value = value unless value == entry.value
+      tombstone = { AssociationConfig::TOMBSTONE => SecureRandom.hex(8) }
+      item = MemberList.tombstone_item(tombstone, tombstone_attributes(record), Time.current)
+      entries.each do |entry|
+        list = MemberList.new(MemberList.new(entry.value).renamed(config, { key => tombstone }))
+        tombstones = excluding.any? { |excluder| excluder.equal?(entry) } ? list.tombstones + [item] : list.tombstones
+        value = list.with(tombstones: tombstones)
+        entry.value = value unless value == entry.value
+      end
+    end
+
+    # Returns the owner's member list entries for the association, without those marked for destruction, from the
+    # loaded entries when they are, and otherwise read with one query for the association's alone
+    def stored_member_lists
+      return owner.data_entries.target.select { |entry| entry.attribute_name == config.name && !entry.marked_for_destruction? } if owner.association(:data_entries).loaded?
+
+      owner.data_entries.where(attribute_name: config.name).to_a
+    end
+
+    # Gives each of the owner's loaded entries the value it had in `values` when the current transaction rolls back, and
+    # leaves each of `saved`, which `forget_destroyed` saved, with no unsaved change
+    def restore_on_rollback(values, saved)
+      ::ActiveRecord::Base.current_transaction.after_rollback do
+        values.each do |entry, value|
+          entry.value = value
+          entry.clear_attribute_changes(['value']) if saved.include?(entry)
         end
       end
     end
