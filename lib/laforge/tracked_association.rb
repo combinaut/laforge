@@ -296,7 +296,7 @@ module LaForge
     # Expires at the time of `recorded`, what a sweep noted (see ExpirySweep), the inclusions and exclusions in other
     # sources' member lists on the owner that expire on `source_id`, were made before it and whose trigger fires (see
     # MemberList#expired_on).
-    def expire_members_on(source_id, recorded)
+    def fire_membership_expiries(source_id, recorded)
       owner.laforge.filter_data_entries_in_memory(attributes: config.name).each do |entry|
         next if entry.source_id == source_id || entry.marked_for_destruction?
 
