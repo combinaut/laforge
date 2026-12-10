@@ -2042,9 +2042,13 @@ describe 'Association tracking capabilities' do
     end
 
     it "moves a member to the survivor's `primary_key:` column", capability: 'C173' do
+      stub_const('NumberedTenant', Class.new(ActiveRecord::Base))
+      NumberedTenant.table_name = 'tenants'
+      NumberedTenant.belongs_to :occupiable, polymorphic: true, primary_key: :number
+      NumberedTenant.laforged
       stub_const('NumberedPlace', Class.new(ActiveRecord::Base))
       NumberedPlace.table_name = 'places'
-      NumberedPlace.has_many :tenants, as: :occupiable, primary_key: :number, dependent: :destroy
+      NumberedPlace.has_many :tenants, as: :occupiable, primary_key: :number, class_name: 'NumberedTenant', dependent: :destroy
       NumberedPlace.laforged(associations: { tenants: { key: :external_id } })
       survivor = NumberedPlace.create!(name: 'Harbor Building', number: 9_001)
       copy = NumberedPlace.create!(name: 'Harbor Bldg', number: 9_002)
@@ -3757,15 +3761,20 @@ describe 'Association tracking capabilities' do
 
   describe 'declaration' do
     describe 'an owner key other than id' do
-      # Returns a place model whose tenants and marker point at its `number` rather than its id. The marker's model
-      # declares the same `primary_key:`, as Rails needs for its save to keep the link.
+      # Returns a place model whose tenants and marker point at its `number` rather than its id. The tenant's and the
+      # marker's models declare the same `primary_key:`, as Rails needs for a marker's save to keep the link, and
+      # LaForge needs to find a destroyed member's owner.
       def numbered_place_model
+        stub_const('NumberedTenant', Class.new(ActiveRecord::Base))
+        NumberedTenant.table_name = 'tenants'
+        NumberedTenant.belongs_to :occupiable, polymorphic: true, primary_key: :number
+        NumberedTenant.laforged
         stub_const('NumberedMarker', Class.new(ActiveRecord::Base))
         NumberedMarker.table_name = 'markers'
         NumberedMarker.belongs_to :markable, polymorphic: true, primary_key: :number
         stub_const('NumberedPlace', Class.new(ActiveRecord::Base))
         NumberedPlace.table_name = 'places'
-        NumberedPlace.has_many :tenants, as: :occupiable, primary_key: :number, dependent: :destroy
+        NumberedPlace.has_many :tenants, as: :occupiable, primary_key: :number, class_name: 'NumberedTenant', dependent: :destroy
         NumberedPlace.has_one :marker, as: :markable, primary_key: :number, class_name: 'NumberedMarker', dependent: :destroy
         NumberedPlace.laforged(associations: { tenants: { key: :external_id }, marker: {} })
         NumberedPlace
@@ -3842,7 +3851,10 @@ describe 'Association tracking capabilities' do
         stub_const('ConstrainedTenant', Class.new(ActiveRecord::Base))
         ConstrainedTenant.table_name = 'tenants'
         ConstrainedTenant.query_constraints :registration_number, :id
-        ConstrainedTenant.has_many :opening_hours, primary_key: :id, foreign_key: :tenant_id
+        ConstrainedTenant.has_many :opening_hours, primary_key: :id, foreign_key: :tenant_id, class_name: 'ConstrainedHour'
+        stub_const('ConstrainedHour', Class.new(ActiveRecord::Base))
+        ConstrainedHour.table_name = 'opening_hours'
+        ConstrainedHour.belongs_to :constrained_tenant, foreign_key: :tenant_id, primary_key: :id
         ConstrainedTenant.laforged(associations: { opening_hours: { key: :day } })
 
         expect(ConstrainedTenant.laforge.association(:opening_hours).key).to eq(['day'])

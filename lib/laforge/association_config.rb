@@ -59,6 +59,7 @@ module LaForge
       return self if @key
 
       assert_single_owner_key!
+      assert_member_belongs_to!
       key = Array.wrap(@key_option || derived_key.presence || (collection? ? klass.primary_key : nil)).map(&:to_s)
       assert_tombstone_matcher_keyed!(key) if tombstone_matcher
       order_column, order_descending = @order_column_option.nil? ? derived_order_column(key) : [given_order_column(@order_column_option, key), false]
@@ -134,6 +135,12 @@ module LaForge
     # Returns the value members point at the owner by, which is the column `primary_key:` names, or the owner's id
     def owner_key(owner)
       owner[reflection.active_record_primary_key]
+    end
+
+    # Whether `belongs_to`, a belongs_to on the member's model, points at the owner as the association does: by its
+    # foreign key, at the column `primary_key:` names or the owner's id
+    def pointed_at_by?(belongs_to)
+      belongs_to.foreign_key.to_s == owner_foreign_key && belongs_to.association_primary_key(owner_class).to_s == reflection.active_record_primary_key.to_s
     end
 
     def owner_type_column
@@ -465,6 +472,34 @@ module LaForge
     def assert_no_composite_key_option!
       option = composite_key_option
       raise_composite_owner_key("#{option}: #{reflection.options[option].inspect}") if option
+    end
+
+    # Raises unless the member's model declares a belongs_to that points at the owner as the association does (see
+    # `pointed_at_by?`), which destroying a member finds its owner through (see `TrackedAssociation.forgetting_destroyed`),
+    # naming the belongs_to to add
+    def assert_member_belongs_to!
+      return if klass.reflect_on_all_associations(:belongs_to).any? { |belongs_to| pointed_at_by?(belongs_to) }
+
+      by = " with primary_key: :#{reflection.options[:primary_key]}" if reflection.options[:primary_key]
+      raise ArgumentError, "#{owner_class.name}##{self.name} has #{klass.name} members, which declare no belongs_to on #{owner_foreign_key}#{by}, so destroying one can't find its owner. " \
+                           "Add `#{member_belongs_to}` to #{klass.name}"
+    end
+
+    # Returns the belongs_to for the member's model to declare, named after the owner, or after its `primary_key:` column
+    # when the member's model already has an association by the owner's name
+    def member_belongs_to
+      polymorphic = reflection.options[:as]
+      primary_key = reflection.options[:primary_key]
+      name = (polymorphic || owner_class.model_name.element).to_s
+      renamed = primary_key && klass.reflect_on_association(name.to_sym)
+      name = "#{name}_by_#{primary_key}" if renamed
+      options = []
+      options << 'polymorphic: true' if polymorphic
+      options << "class_name: '#{owner_class.name}'" if renamed && !polymorphic
+      options << "foreign_key: :#{owner_foreign_key}" unless owner_foreign_key == "#{name}_id"
+      options << "foreign_type: :#{reflection.type}" if renamed && polymorphic
+      options << "primary_key: :#{primary_key}" if primary_key
+      "belongs_to :#{name}#{options.map { |option| ", #{option}" }.join}"
     end
 
     # Raises when members point at the owner by several columns, through a composite primary key, `query_constraints`,

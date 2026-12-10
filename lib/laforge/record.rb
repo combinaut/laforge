@@ -126,6 +126,14 @@ module LaForge
       @record = record
     end
 
+    # @api private
+    # Returns the AssociationConfig of each tracked association a forge removed the record from, which its owner's save
+    # removes. Destroying it then leaves that association's member lists as the forge left them (see
+    # `TrackedAssociation.forgetting_destroyed`).
+    def removed_by_forge
+      @removed_by_forge ||= []
+    end
+
     def inspect
       "#<#{self.class.inspect} #{record.class.name}##{record.id.inspect}>"
     end

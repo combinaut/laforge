@@ -99,12 +99,31 @@ module LaForge
     end
 
     # Makes the model laforged, which the first `laforged` call on it or on a model it inherits from does. The model's
-    # save then makes its pending writes (see PendingWrites).
+    # save then makes its pending writes (see PendingWrites), and destroying a record has the member lists that name it
+    # as a member stop naming it (see `TrackedAssociation.forgetting_destroyed`). Its destroy runs inside `destroying`,
+    # ahead of its dependent associations' destroys, so a member destroyed with it can tell its owner is being
+    # destroyed.
     def self.declare_model(model)
       model.include Model
       declare_data_associations(model)
       declare_scopes(model)
       model.after_save { laforge.write_pending_writes! }
+      model.around_destroy(prepend: true) { |record, destroy| LaForge::ActiveRecord.destroying(record) { TrackedAssociation.forgetting_destroyed(record, &destroy) } }
+    end
+
+    # Runs the block, `record`'s destroy, noting that `record` is being destroyed (see `destroying?`)
+    def self.destroying(record)
+      key = [record.class.base_class.name, record.id]
+      owners = (ActiveSupport::IsolatedExecutionState[:laforge_destroying] ||= Set.new)
+      added = owners.add?(key)
+      yield
+    ensure
+      owners.delete(key) if added
+    end
+
+    # Whether the record of `model` with the primary key `id` is being destroyed in this thread
+    def self.destroying?(model, id)
+      ActiveSupport::IsolatedExecutionState[:laforge_destroying]&.include?([model.base_class.name, id]) || false
     end
 
     # Declares the model's associations to its data entries, data sources and precedence rules
