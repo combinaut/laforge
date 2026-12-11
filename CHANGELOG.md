@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.3.0](https://github.com/combinaut/laforge/compare/v1.2.0...v1.3.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* a member list recorded with `expires_on:`, and a member included or excluded by an edit with it, no longer expire on the source; they stay until the call's `expires_at:`, or for good without one. Member lists and edits stored with an expiry on a source no longer expire on it; recording the member list again whole clears it. `membership_expiries` no longer returns `expires_on_source_id`, and leaves out items with no `expires_at`.
+
+### Features
+
+* add `expire_members`, to stop using what a source provides for chosen members ([cc4b6fc](https://github.com/combinaut/laforge/commit/cc4b6fc278c9a4200e170d7b717e378ffc16d599))
+* add expire_members, to stop using what a source said about chosen members ([090d513](https://github.com/combinaut/laforge/commit/090d5139478d5e9e88a2829cf2382fe4ec5a2548))
+* give an expiry on a source to values only, so membership expires only at a time ([4133060](https://github.com/combinaut/laforge/commit/413306031f4b0b0bb3899a74b77b4bb05a2705d3))
+* have destroying a member stop every member list on its owner naming it ([e67f02a](https://github.com/combinaut/laforge/commit/e67f02a4e271c1dea54e4863a58f2a3461f6098b))
+* have destroying a member stop every member list on its owner naming it ([761aa0a](https://github.com/combinaut/laforge/commit/761aa0a9620e3a8a7315257fed76f2078f6a900a))
+
+
+### Bug Fixes
+
+* have a source's next partial list leave alone a member whose inclusion has expired ([c0875dd](https://github.com/combinaut/laforge/commit/c0875dd860c7d625e6d8592c94a1f0ee2e559df6))
+
 ## [1.2.0](https://github.com/combinaut/laforge/compare/v1.1.0...v1.2.0) (2026-12-03)
 
 
