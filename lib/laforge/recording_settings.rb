@@ -194,8 +194,9 @@ module LaForge
       !precedence.equal?(NOT_GIVEN)
     end
 
-    def expiring?
-      expiry != Expiring::NONE
+    # Returns the time these settings expire what they apply to, or nil
+    def expires_at
+      expiry[:expires_at]
     end
 
     # Returns these settings with `precedence` in place of their own
@@ -209,17 +210,17 @@ module LaForge
       self.class.new(precedence: precedence, expiry: expiry, entry_expiry: entry_expiry)
     end
 
+    # Returns these settings for a member list's entry, which takes `expires_at` alone. An expiry on a source applies
+    # to values, so membership expires only at a time.
+    def for_member_list
+      with_entry_expiry(Expiring::NONE.merge(expires_at: expires_at))
+    end
+
     # Returns the keys a pending item stores these settings under, for `from_item` to read back. 'precedence' is present
     # only when a precedence is given, so an explicit nil is kept and removes the source's precedence.
     def to_item
       item = {}
       item['precedence'] = precedence if precedence_given?
-      item.merge(expiry_item)
-    end
-
-    # Returns the expiry's keys alone, as `to_item` writes them
-    def expiry_item
-      item = {}
       item['expires_at'] = expiry[:expires_at].utc.iso8601(6) if expiry[:expires_at]
       item['expires_on_source_id'] = expiry[:expires_on_source_id] if expiry[:expires_on_source_id]
       item['expires_when'] = expiry[:expires_when] unless expiry[:expires_when] == Expiring::CHANGES
@@ -265,8 +266,10 @@ module LaForge
   # - an excluded member
   # - a tracked association's whole value, or a nested list
   # An option left out is not given, as for the call, so a wrapper without `expires_at:` or `expires_on:` gives what it
-  # wraps no expiry, whatever the call's. `expires_when: :matches` wraps an attribute's value, and raises around a
-  # member or a list, which are compared by what they cover (see `AssociationConfig#assert_no_match!`).
+  # wraps no expiry, whatever the call's. Membership takes `expires_at:` alone, so `expires_on:` around a member, an
+  # exclusion or a list expires only the values recorded from it (see `for_member_list`). `expires_when: :matches`
+  # raises with a precedence around a tracked association's whole value, whose precedence rule has no value to compare
+  # (see `AssociationConfig#assert_no_match!`).
   #
   # A precedence ranks the source for a whole association, so a wrapper's precedence on a member applies to the
   # member's own attributes. The association's precedence comes from the call, or from a wrapper around its whole value.

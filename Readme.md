@@ -92,6 +92,10 @@ Upgrade in order, oldest first. From 0.0.1.alpha, follow [Upgrading from 0.0.1.a
 
   An association with `primary_key:` needs a `belongs_to` with the same `primary_key:`, even when the member model has another on the same foreign key, such as `belongs_to :place_by_number, class_name: 'Place', foreign_key: :place_id, primary_key: :number` beside `belongs_to :place`.
 
+2. Give membership an expiry at a time where it should expire. An expiry on a source applies to values only, so a member list recorded with `expires_on:`, and a member included or excluded by an edit with it, now stay until the call's `expires_at:`, or for good without one, while the values recorded with them still expire on the source (see [Expiring one member](#expiring-one-member)). Member lists and edits stored with an expiry on a source before the upgrade no longer expire on it. Recording the source's member list again whole, with `mode: :complete` or `:partial`, clears it from the member list's entry, while an edit keeps the entry's expiry as it is. `LaForge::DataEntry.where(record_type: 'Place', attribute_name: 'tenants').where.not(expires_on_source_id: nil)` finds such entries for `Place#tenants`. A member an edit included or excluded with an expiry on a source alone is now permanent, and `membership_expiries` doesn't list it. An edit of the same member replaces it.
+
+  Recording members with `expires_when: :matches` no longer raises, as the values take it, unless a `precedence:` comes with them, since the association's precedence has no value to compare. A complete list now excludes a member with `expires_on:` alone, as an exclusion that doesn't expire. `membership_expiries` no longer returns `expires_on_source_id`, and every item it returns has an `expires_at`.
+
 ### Upgrading from 1.1
 
 1. Check the precedence of sources you create while rulesets are in use. A source created while rulesets are in use takes the precedence it is given in every ruleset, as in the base rules, rather than a place below each ruleset's lowest. Creating one now fails validation when another source holds that precedence in a ruleset. Pass a precedence that is free in every ruleset, or first move that source with `LaForge.update_source_precedence(..., ruleset:)` or reorder the ruleset with `LaForge.update_precedence_order(..., ruleset:)` (see [When the precedence is taken in a ruleset](#when-the-precedence-is-taken-in-a-ruleset)).
@@ -669,6 +673,7 @@ A change to one record can be made to expire, so the record goes back to what it
   ```
 
 - **Recording the value again, or setting the order again, replaces its expiry**; leaving the options out clears it. A precedence passed with `precedence:` while recording takes the same expiry.
+- **An expiry on a source applies to values. Membership expires only at a time.** A member list, and a member's inclusion or exclusion in an edit, take `expires_at:` and leave out `expires_on:` and `expires_when:`. The values recorded with them take all three (see [Expiring a member list](#expiring-a-member-list)).
 - **An expired row is left out of forging, and kept.** Like an inactive source's entries, an expired value no longer counts, so the attribute falls back to the next source, or keeps its value where no other source has one; an expired order no longer ranks, so the next level's order applies. The rows stay readable, so a settings screen can show when a change expired, and removing them is up to the application. `source_precedences` lists only the rules that still count.
 - **An expiry on part of an attribute group applies to the whole group.**
 - **Only changes to one record expire.** Model-wide and global rules are configuration; giving one an expiry raises.
@@ -685,7 +690,7 @@ LaForge publishes nothing when a change expires by time, and the forge writes no
 
 #### Which values end an expiry on a source
 
-With the default `expires_when: :changes`, a value from the source ends the expiry when it differs from the source's own entry for the attribute, not from the record's forged value, so a source that comes to provide the editor's value ends it too. For an attribute group, a different value for any of the group's attributes ends it, and for a record's order or precedence for every attribute, a different value for any of the record's attributes or tracked associations. For a tracked association, a member list ends it when it covers some member differently from the source's previous member list, and an expiry given to one member by an edit ends only when the source's coverage of that member changes. What a member list says about a member besides its key counts on the member's own entries once a forge records it there. A member the source lists again after a forge removed it is the same member when the tombstone matcher recognizes it. A source that had no entry for the attribute ends the expiry with its first value. A source with no member list covers no member, so its first member list ends an expiry only when it covers some member, and a member's expiry only when it covers that member.
+With the default `expires_when: :changes`, a value from the source ends the expiry when it differs from the source's own entry for the attribute, not from the record's forged value, so a source that comes to provide the editor's value ends it too. For an attribute group, a different value for any of the group's attributes ends it, and for a record's order or precedence for every attribute, a different value for any of the record's attributes or tracked associations. For a precedence on a tracked association, a member list ends it when it covers some member differently from the source's previous member list. What a member list says about a member besides its key counts on the member's own entries once a forge records it there. A member the source lists again after a forge removed it is the same member when the tombstone matcher recognizes it. A source that had no entry for the attribute ends the expiry with its first value. A source with no member list covers no member, so its first member list ends an expiry only when it covers some member.
 
 An attribute's values are compared as an entry's value reads once saved and loaded again, so `:open` and `'open'` are the same value (see [Matching values](#matching-values)).
 
@@ -742,7 +747,7 @@ A correction that should hold until the source agrees with it, and outrank that 
 
 ##### Tracked associations
 
-Tracked associations raise for `expires_when: :matches`, naming the association, since a member list has no value to compare. That goes for a member list, an edit, a wrapped member and a precedence on the association. A wrapper around an attribute of a member is an attribute's value, so it can match. It is recorded on the member when the owner is forged, and compares with what the source has provided by then.
+A precedence on a tracked association has no value to compare, so it raises for `expires_when: :matches`, naming the association, whether it is set with `update_precedence_order` or passed with `precedence:` while recording a member list. A member list, an edit and a wrapped member take `:matches` for the values they record, since membership expires only at a time. Each value is recorded on its member when the owner is forged, and compares with what the source has provided by then.
 
 #### Expiring on any value from a source
 
@@ -755,7 +760,7 @@ Some changes should hold only until the source next provides the attribute, what
 - **Any value counts**, whether it is the same as the source's entry, different, or matches the change, and so does the source's first entry for the attribute.
 - **Only a value recorded after the change counts**, as with `:changes`, so a member list recorded from the source earlier, kept pending on an owner until the owner is forged, does not end it.
 - **An attribute group ends with a recording of the group.** A precedence rule ends with a recording of its attribute or group from its `expires_on:` source, and a record's rule for every attribute with a recording of any of the record's attributes or tracked associations.
-- **A tracked association ends with a member list recorded again from the source**, whatever it covers. An expiry on one member ends when a member list covers that member, and an edit ends it only by naming that member.
+- **A precedence on a tracked association ends with a member list recorded again from the source**, whatever it covers.
 - **A change kept pending on an owner** may not end on a recording made on the member before the owner is forged (see [Recordings on a member before its owner is forged](#recordings-on-a-member-before-its-owner-is-forged)).
 
 #### Matching values
@@ -779,13 +784,13 @@ Two values of an attribute match when they read the same once saved and loaded a
 
 #### Expiring a member list
 
-An expired member list stops counting, exactly as an inactive source's member list, and nothing is removed because of the expiry itself. A member list recorded whole, as a complete or partial list, expires as a whole with the call's expiry. A member only it included becomes a row no member list names, which forging leaves alone. A member another member list excludes, such as a complete list from a lower precedence source that leaves it out, is removed by the next forge, since the expired member list no longer includes it. An expired exclusion or tombstone no longer stops lower precedence sources from adding the member back. What the member list says about members is recorded on them with the same expiry, so their attributes fall back with it.
+An expired member list stops counting, exactly as an inactive source's member list, and nothing is removed because of the expiry itself. A member list recorded whole, as a complete or partial list, expires as a whole at the call's `expires_at:`. A member only it included becomes a row no member list names, which forging leaves alone. A member another member list excludes, such as a complete list from a lower precedence source that leaves it out, is removed by the next forge, since the expired member list no longer includes it. An expired exclusion or tombstone no longer stops lower precedence sources from adding the member back. What the member list says about members is recorded on them with the call's expiry, `expires_on:` included, so their attributes fall back at its time, or on the source's recordings.
 
 The next recording from the source replaces the expired member list, whether it is a complete list, a partial list or an edit, and reads nothing from it. So it withdraws no member the expired member list included, and an edit starts a new partial list. A member only the expired member list included stays until the application removes it, and `unlisted_members` finds it (see [Inspecting associations](#inspecting-associations)).
 
 #### Expiring one member
 
-In an edit (`mode: :edit`), the expiry is given to each member the edit includes or excludes, not to the source's member list, so editing one member leaves the expiries earlier edits gave the others as they are. Editing the same member again replaces its expiry, and leaving the options out makes it permanent. The values an edit passes with a member take its expiry, so they expire with the source's inclusion of the member. The source's other entries on the member, recorded without that expiry, keep counting. To stop using what a source provides for chosen members now, entries included, call `expire_members` (see [When a source stops providing some members](#when-a-source-stops-providing-some-members)).
+In an edit (`mode: :edit`), `expires_at:` is given to each member the edit includes or excludes, not to the source's member list, so editing one member leaves the expiries earlier edits gave the others as they are. Editing the same member again replaces its expiry, and leaving the options out makes it permanent. The values an edit passes with a member take the edit's expiry, so they expire with the source's inclusion of the member, and with `expires_on:` also when that source provides another value, while the inclusion stays. The source's other entries on the member, recorded without that expiry, keep counting. To stop using what a source provides for chosen members now, entries included, call `expire_members` (see [When a source stops providing some members](#when-a-source-stops-providing-some-members)).
 
   ```ruby
     # Close the corner café until March; a later edit of another tenant leaves that alone
@@ -794,14 +799,13 @@ In an edit (`mode: :edit`), the expiry is given to each member the edit includes
   ```
 
 - **A partial list no longer covers a member whose inclusion or exclusion has expired**, as an expired member list covers none. A partial list the source records next doesn't withdraw a member whose inclusion has expired, as it doesn't after an expired member list, so the source's entries on the member that were recorded without that expiry keep counting. `expire_members` expires both. Once an inclusion expires, a forge removes the member when a complete list from another source leaves it out, and once an exclusion or its tombstone expires, it no longer stops lower precedence sources from adding the member back. A complete list's own inclusion that has expired excludes the member, as the list no longer lists it, and so does the source's next complete list that leaves the member out. What an expired inclusion said about the member is not recorded on it.
-- **An expiry on a source** fires once the source covers that member differently from its previous member list, and only for a member list recorded after the edit (see [Which values end an expiry on a source](#which-values-end-an-expiry-on-a-source)).
-- **A complete list can't exclude a member with an expiry.** Excluding from it drops the member from the list. Record the source's list with `mode: :partial`, or exclude from another source.
-- **Edits don't change the member list's own expiry.** A member list recorded whole with an expiry expires as a whole, edits since included. An edit over a member list whose expiry has passed starts a new member list, which does not expire. A `precedence:` passed with an edit takes its expiry, as everything else it sets does.
-- **The `expiring` scopes can't see these expiries**, which are kept in the member list's value. `place.data_entries.membership_expiries(:tenants)` lists them, as `[{ source_id:, key:, expires_at:, expires_on_source_id: }]`.
+- **A complete list can't exclude a member with `expires_at:`.** Excluding from it drops the member from the list. Record the source's list with `mode: :partial`, or exclude from another source.
+- **Edits don't change the member list's own expiry.** A member list recorded whole with an expiry expires as a whole, edits since included. An edit over a member list whose expiry has passed starts a new member list, which does not expire. A `precedence:` passed with an edit takes its expiry, `expires_on:` included, as it does when recording an attribute.
+- **The `expiring` scopes can't see these expiries**, which are kept in the member list's value. `place.data_entries.membership_expiries(:tenants)` lists them, as `[{ source_id:, key:, expires_at: }]`.
 
 #### Settings for part of a payload
 
-`LaForge.with_settings(value, precedence:, expires_at:, expires_on:, expires_when:)` wraps any part of a payload with settings of its own, which replace the call's for everything recorded from it: an attribute's value, a belongs_to, a member (its attributes, nested lists and its inclusion), an exclusion, or a nested list. Options left out are not given, so a wrapper without an expiry makes what it wraps permanent. One call then records what would otherwise take one call per setting.
+`LaForge.with_settings(value, precedence:, expires_at:, expires_on:, expires_when:)` wraps any part of a payload with settings of its own, which replace the call's for everything recorded from it: an attribute's value, a belongs_to, a member (its attributes, nested lists and its inclusion), an exclusion, or a nested list. Options left out are not given, so a wrapper without an expiry makes what it wraps permanent. An expiry on a source in a wrapper goes to the values recorded from what it wraps, and not to an inclusion, an exclusion or a member list, which take only `expires_at:`. One call then records what would otherwise take one call per setting.
 
   ```ruby
     place.record_data_entries({
@@ -823,7 +827,7 @@ A change kept pending on an owner reaches its member at the owner's forge, and i
 
 - **Too early.** A `:changes` expiry ends on any recording that moved the entry's `recorded_at`, even one a direct recording would ignore. That is a value with the same match value, or the same value with a new expiry. The forge doesn't compare the values.
 - **Too late.** With several recordings in between, `expires_at` is the time of the latest one rather than the first that counts. A source that changes its value and changes it back ends the change when it changed back.
-- **Not at all.** An identical recording leaves the entry as it was, so it doesn't end a `:records` expiry. An expiry on one member of a member list on the member, such as a tenant's opening hours, doesn't end on any recording made in between, even one that stops covering that member.
+- **Not at all.** An identical recording leaves the entry as it was, so it doesn't end a `:records` expiry.
 
 Forging the owner right after recording its member lists closes the window, since a recording on the member then finds the change there and judges it as usual. `forge!(attributes:)` doesn't count, as it leaves the pending items in place. Nothing on a row shows that this happened to it. Its `created_at`, `recorded_at` and `expires_at` look the same whether the expiry was judged correctly or not.
 

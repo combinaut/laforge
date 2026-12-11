@@ -37,13 +37,10 @@ describe 'Recordings on a member before its owner is forged' do
     { **(existing ? { id: existing.id } : {}), external_id: external_id, **attributes }
   end
 
-  def hours(days) = days.map { |day| { day: day, opens_at: '09:00' } }
   def member = Tenant.find_by!(external_id: 'T-1')
   def correction = member.data_entries.with_source(high).with_attribute(:name).sole
-  def membership_expiry(owner, name) = owner.reload.data_entries.membership_expiries(name).find { |item| item[:source_id] == high.id }
 
   def provide_name(name) = travel_to(jan(1)) { place.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: name)] }, low) } }
-  def provide_hours = travel_to(jan(1)) { place.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', opening_hours: hours(1..2))] }, low) } }
 
   # Records the map editor's correction of the member's name on January 2
   def correct_name(how, value, **settings)
@@ -60,7 +57,6 @@ describe 'Recordings on a member before its owner is forged' do
 
   value_unchanged = 'replay reads recorded_at, not whether the value changed'
   first_unknown = "replay sees only the source's latest recording"
-  member_expiries_ignored = "replay never fires a member's own expiry"
   matcher_ignored = 'replay ignores the matcher for :changes'
   no_trace = 'an identical recording leaves no trace for replay'
 
@@ -110,90 +106,6 @@ describe 'Recordings on a member before its owner is forged' do
       forge_on(4)
 
       expect(correction.expires_at).to eq(jan(3))
-    end
-  end
-
-  describe "a member's expiry on the owner" do
-    before { travel_to(jan(1)) { place.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books')] }, low) } } }
-
-    # Edits the member on January 2, then records a member list from the source that adds another member, and forges
-    def edit_then_list_another(how, edit)
-      travel_to(jan(2)) do
-        place.reload.record_data_entries({ tenants: edit }, high, mode: :edit, expires_on: low)
-        how == :direct ? place.forge! : place.save!
-      end
-      travel_to(jan(3)) { place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books'), tenant('T-3', name: 'Bay Books')] }, low) && place.save! }
-      forge_on(4)
-    end
-
-    each_way('stays on an exclusion when the source changes only another member') do |how|
-      edit_then_list_another(how, { exclude: [{ id: member.id }] })
-
-      expect(membership_expiry(place, :tenants)).to include(expires_at: nil)
-    end
-
-    each_way('stays on an inclusion when the source changes only another member') do |how|
-      edit_then_list_another(how, { include: [{ id: member.id }] })
-
-      expect(membership_expiry(place, :tenants)).to include(expires_at: nil)
-    end
-  end
-
-  describe "a nested member's expiry" do
-    before { provide_hours }
-
-    def edit_hours(how)
-      edit = { include: [{ day: 1, opens_at: '10:00' }] }
-      travel_to(jan(2)) do
-        next member.then { |tenant| tenant.record_data_entries({ opening_hours: edit }, high, mode: :edit, expires_on: low) && tenant.save! } if how == :direct
-
-        place.reload.record_data_entries({ tenants: { include: [tenant('T-1', opening_hours: edit)] } }, high, mode: :edit, expires_on: low)
-        place.save!
-      end
-    end
-
-    # Gives day 1 an expiry of its own, in a member list that expires on the source too
-    def wrap_hours(how)
-      wrapped = LaForge.with_settings({ day: 1, opens_at: '10:00' }, expires_on: low, expires_at: jan(20))
-      travel_to(jan(2)) do
-        next member.then { |tenant| tenant.record_data_entries({ opening_hours: [wrapped] }, high, expires_on: low) && tenant.save! } if how == :direct
-
-        place.reload.record_data_entries({ tenants: [tenant('T-1', opening_hours: [wrapped])] }, high, mode: :partial, expires_on: low)
-        place.save!
-      end
-    end
-
-    each_way('stays when the source changes only another member') do |how|
-      edit_hours(how)
-      record_on_member(3, { opening_hours: hours(1..3) })
-      forge_on(4)
-
-      expect(membership_expiry(member, :opening_hours)).to include(expires_at: nil)
-    end
-
-    each_way('ends when the source stops covering the member', replay_gap: member_expiries_ignored) do |how|
-      edit_hours(how)
-      record_on_member(3, { opening_hours: hours(2..2) })
-      forge_on(4)
-
-      expect(membership_expiry(member, :opening_hours)).to include(expires_at: jan(3))
-    end
-
-    each_way('stays while its member list ends, when the source changes only another member') do |how|
-      wrap_hours(how)
-      record_on_member(3, { opening_hours: hours(1..3) })
-      forge_on(4)
-
-      expect(member.data_entries.with_source(high).with_attribute(:opening_hours).sole.expires_at).to eq(jan(3))
-      expect(membership_expiry(member, :opening_hours)).to include(expires_at: jan(20))
-    end
-
-    each_way('ends with its member list when the source stops covering the member', replay_gap: member_expiries_ignored) do |how|
-      wrap_hours(how)
-      record_on_member(3, { opening_hours: hours(2..2) })
-      forge_on(4)
-
-      expect(membership_expiry(member, :opening_hours)).to include(expires_at: jan(3))
     end
   end
 

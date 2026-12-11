@@ -226,14 +226,15 @@ module LaForge
 
     # Writes the source's member list of `members`, replacing its previous one. `members` is a list of members, or for
     # `partial: true` either a list to include or { include: [...], exclude: [...] }, with `tombstone: false` for
-    # exclusions that keep nothing once they remove their member. `settings` are the member list's.
-    # Their precedence is set for the source on the association, their expiry is the member list's entry's and that
-    # rule's, and both are given to every attribute the member list's pending items record. A wrapped member or
-    # exclusion takes its wrapper's settings instead, and an expiry of its own other than the member list's is kept
-    # among the member list's expiries (see MemberList). It replaces the previous member list as
-    # `MemberList::Complete.replacing` and `MemberList::Partial.replacing` do, once the previous one has forgotten the
-    # source's own tombstones of the new members included (see `forgetting_own_tombstones`). Raises for a partial list
-    # of a has_one, for members AssociationConfig rejects, and as `assert_removable_without_tombstone!` does.
+    # exclusions that keep nothing once they remove their member. `settings` are the member list's. Their precedence is
+    # set for the source on the association, with their expiry, and both are given to every attribute the member list's
+    # pending items record. The member list's entry takes their `expires_at` alone (see
+    # `RecordingSettings#for_member_list`). A wrapped member or exclusion takes its wrapper's settings instead, and an
+    # `expires_at` of its own other than the member list's is kept among the member list's expiries (see MemberList). It
+    # replaces the previous member list as `MemberList::Complete.replacing` and `MemberList::Partial.replacing` do, once
+    # the previous one has forgotten the source's own tombstones of the new members included (see
+    # `forgetting_own_tombstones`). Raises for a partial list of a has_one, for members AssociationConfig rejects, and
+    # as `assert_removable_without_tombstone!` does.
     def record(members, source, settings: RecordingSettings::DEFAULT, partial: false, recorded_at: Time.current)
       raise ArgumentError, "#{owner.class.name}##{config.name} is a has_one, which takes a complete list. Record it without mode: :partial" if partial && !config.collection?
 
@@ -243,14 +244,14 @@ module LaForge
       config.assert_references_exist!(owner, keys)
       assert_placeholder_keys_unused!(keys, source)
       pending = included.map { |key_hash, attributes, member_settings| MemberList.pending_item(key_hash, attributes, recorded_at, settings: member_settings) }
-      expiries = member_expiries(included + excluded, settings, recorded_at)
+      expiries = member_expiries(included + excluded, settings)
 
       previous = forgetting_own_tombstones(member_list(source), source, included)
       value =
         if partial then MemberList::Partial.replacing(previous, config, include: keys, exclude: excluded.map(&:first), pending: pending, expiries: expiries, tombstone: tombstone)
         else MemberList::Complete.replacing(previous, config, include: keys, pending: pending, expiries: expiries)
         end
-      owner.laforge.write_data_entry(config.name, value, source, settings: settings, recorded_at: recorded_at)
+      owner.laforge.write_data_entry(config.name, value, source, settings: settings.for_member_list, recorded_at: recorded_at)
     end
 
     # Changes the source's member list for one member. A source with no member list, or an expired one, gets a partial
@@ -264,10 +265,10 @@ module LaForge
     #   for a complete list, which covers every member.
     # Excluding or forgetting a member drops its pending items, and may withdraw it (see
     # `MemberList::Complete#excluding` and `MemberList::Partial#forgetting`). The member's inclusion or exclusion takes
-    # the settings' expiry as its own, in place of any an earlier edit gave it, and forgetting the member drops its
-    # expiry. The member list's entry keeps its own expiry, unless it has expired, when the new member list has none.
-    # Raises for an expiry on an exclusion from a complete list, which cannot expire, for a wrapper on a member to
-    # forget, as `assert_editable!` and `assert_removable_without_tombstone!` do, and as
+    # the settings' `expires_at` as its own, in place of any an earlier edit gave it, and forgetting the member drops
+    # its expiry. The member list's entry keeps its own expiry, unless it has expired, when the new member list has
+    # none. Raises for an `expires_at:` on an exclusion from a complete list, which cannot expire, for a wrapper on a
+    # member to forget, as `assert_editable!` and `assert_removable_without_tombstone!` do, and as
     # `AssociationConfig#assert_references_exist!` and `AssociationConfig#assert_excludable!` do. `tombstone` applies to
     # an exclusion alone.
     def edit_member(member, source, action, recorded_at: Time.current, settings: RecordingSettings::DEFAULT, tombstone: true)
@@ -283,27 +284,14 @@ module LaForge
       assert_editable!(previous, member, action, member_settings, tombstone)
       assert_removable_without_tombstone!([member], source) unless tombstone
 
-      expiry = MemberList.expiry_item(config.key_hash(member), member_settings, recorded_at) if member_settings.expiring?
+      expiry = MemberList.expiry_item(config.key_hash(member), member_settings.expires_at) if member_settings.expires_at
       value =
         case action
         when :include then previous.including(config, member, MemberList.pending_item(member, attributes, recorded_at, edit: true, settings: member_settings), expiry: expiry)
         when :exclude then tombstone ? previous.excluding(config, member, expiry: expiry) : previous.excluding(config, member, expiry: expiry, tombstone: false)
         when :forget then previous.forgetting(config, member)
         end
-      owner.laforge.write_data_entry(config.name, value, source, settings: edit_entry_settings(source, settings), recorded_at: recorded_at, edited: recognized_key(MemberList.new(value), member))
-    end
-
-    # Expires at the time of `recorded`, what a sweep noted (see ExpirySweep), the inclusions and exclusions in other
-    # sources' member lists on the owner that expire on `source_id`, were made before it and whose trigger fires (see
-    # MemberList#expired_on).
-    def fire_membership_expiries(source_id, recorded)
-      owner.laforge.filter_data_entries_in_memory(attributes: config.name).each do |entry|
-        next if entry.source_id == source_id || entry.marked_for_destruction?
-
-        saved = entry.new_record? ? [] : MemberList.new(entry.attribute_in_database('value')).expiries
-        value = MemberList.new(entry.value).expired_on(source_id, recorded.at, saved: saved) { |item| Expiring.trigger(item['expires_when']).fires_for_member?(recorded, config, config.key_of(item['key'])) }
-        entry.value = value if value
-      end
+      owner.laforge.write_data_entry(config.name, value, source, settings: edit_entry_settings(source, settings), recorded_at: recorded_at)
     end
 
     # Expires at `at` the source's inclusion or exclusion of each of `members`, and its entries on each (see
@@ -325,12 +313,14 @@ module LaForge
     end
 
     # Returns the expiries in every one of the owner's member lists for the association, as
-    # [{ source_id:, key:, expires_at:, expires_on_source_id: }]. Expired items are included, and so are the member
-    # lists of inactive sources, expired member lists and member lists marked for destruction.
+    # [{ source_id:, key:, expires_at: }]. Expired items are included, and so are the member
+    # lists of inactive sources, expired member lists and member lists marked for destruction. An item with no
+    # `expires_at`, stored with an expiry on a source before membership expired only at a time, never expires, so it is
+    # left out.
     def membership_expiries
       owner.laforge.filter_data_entries_in_memory(attributes: config.name).flat_map do |entry|
-        MemberList.new(entry.value).expiries.map do |item|
-          { source_id: entry.source_id, key: item['key'], expires_at: item['expires_at'] && Time.iso8601(item['expires_at']), expires_on_source_id: item['expires_on_source_id'] }
+        MemberList.new(entry.value).expiries.select { |item| item['expires_at'] }.map do |item|
+          { source_id: entry.source_id, key: item['key'], expires_at: Time.iso8601(item['expires_at']) }
         end
       end
     end
@@ -527,7 +517,7 @@ module LaForge
 
     # Returns [[key hash, attributes, settings], ...] for `members`, normalized as `AssociationConfig#normalize_members`
     # does, each with its wrapper's settings or `settings`. Raises for a wrapper around the whole list, and as
-    # `AssociationConfig#assert_no_match!` and `assert_member_precedence!` do.
+    # `AssociationConfig#assert_no_match_below!` and `assert_member_precedence!` do.
     def normalize_with_settings(members, settings, attributes: true, edit: false)
       if RecordingSettings.wrapped?(members)
         raise ArgumentError, "#{owner.class.name}##{config.name}: LaForge.with_settings can wrap each member, or the association's whole value, not a list of members"
@@ -536,7 +526,7 @@ module LaForge
       given = members.is_a?(Array) ? members.map { |member| settings.for(member) } : nil
       normalized = config.normalize_members(given ? given.map(&:first) : members, attributes: attributes, edit: edit)
       normalized.zip(given ? given.map(&:last) : Array.new(normalized.size, settings)).map do |(key_hash, member_attributes), member_settings|
-        config.assert_no_match!(member_settings)
+        config.assert_no_match_below!(member_attributes, member_settings)
         assert_member_precedence!(key_hash, member_attributes, member_settings, settings)
         [key_hash, member_attributes, member_settings]
       end
@@ -553,9 +543,9 @@ module LaForge
 
     # Returns an expiries item (see MemberList) for each of `members`, as `normalize_with_settings` returns them, whose
     # settings give an expiry other than the member list's `settings`
-    def member_expiries(members, settings, recorded_at)
+    def member_expiries(members, settings)
       members.filter_map do |key_hash, _, member_settings|
-        MemberList.expiry_item(key_hash, member_settings, recorded_at) if member_settings.expiring? && member_settings.expiry != settings.expiry
+        MemberList.expiry_item(key_hash, member_settings.expires_at) if member_settings.expires_at && member_settings.expires_at != settings.expires_at
       end
     end
 
@@ -607,7 +597,7 @@ module LaForge
     # - forgetting a member of a complete list, which covers every member
     # - excluding a member from a complete list with `tombstone: false`, since a complete list goes on excluding every
     #   member it leaves out
-    # - excluding a member from a complete list with an expiry, since that exclusion cannot expire
+    # - excluding a member from a complete list with `expires_at:`, since that exclusion cannot expire
     def assert_editable!(previous, member, action, member_settings, tombstone)
       return if previous.partial?
 
@@ -620,7 +610,7 @@ module LaForge
         raise ArgumentError, "#{owner.class.name}##{config.name}: the source has a complete list, which goes on excluding #{described} once it leaves it out, " \
                              'so even with tombstone: false the forge would not add it back when a lower precedence source lists it. Record the member list with mode: :partial first, or leave out tombstone: false'
       end
-      return unless action == :exclude && member_settings.expiring?
+      return unless action == :exclude && member_settings.expires_at
 
       raise ArgumentError, "#{owner.class.name}##{config.name}: the source has a complete list, which excludes #{described} by leaving it out, " \
                            'and leaving a member out cannot expire. Record the member list with mode: :partial, or exclude the member from another source'
@@ -706,11 +696,6 @@ module LaForge
         owner.laforge.pending_writes.recognized_members(config).merge!(names.transform_values { |tombstone| config.key_of(tombstone) }) if save
         [entry, MemberList.new(value)]
       end
-    end
-
-    # Returns the key of `member` as `recognized` names it in `list`
-    def recognized_key(list, member)
-      config.key_of(recognized_names(list)[config.key_of(member)] || member)
     end
 
     # Returns what `recognized` renames in `list`, as `tombstone_names` does, from the tombstones that count

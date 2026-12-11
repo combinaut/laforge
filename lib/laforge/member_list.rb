@@ -27,8 +27,9 @@ module LaForge
   # - no_tombstone: the members a partial list excludes with `tombstone: false`. The first forge that leaves such a
   #   member out of the association forgets it, as a `forget:` edit would, so the member list keeps neither the
   #   exclusion nor a tombstone (see `TrackedAssociation#forget_removed_without_tombstone`).
-  # - expiries: the inclusions and exclusions given an expiry of their own, by an edit or by `LaForge.with_settings`
-  #   (see `expiry_item` and `Expiring`). Once one has expired, a partial list no longer covers that member, and the
+  # - expiries: the inclusions and exclusions given a time to expire at of their own, by an edit or by
+  #   `LaForge.with_settings` (see `expiry_item`). Membership expires only at a time, since an expiry on a source
+  #   applies to values. Once one has expired, a partial list no longer covers that member, and the
   #   member's pending items and tombstone stop counting (see `counting_pending` and `counting_tombstones`). A complete
   #   list still excludes the member, as it excludes every member it does not include. The expired item is kept, and
   #   so is the member in the include, exclude or withdrawn list that holds it.
@@ -54,9 +55,9 @@ module LaForge
       Partial.new(Partial.value)
     end
 
-    # Returns an expiries item giving the member with the given key the settings' expiry, made at `recorded_at`
-    def self.expiry_item(key_hash, settings, recorded_at)
-      { 'key' => key_hash, 'recorded_at' => recorded_at.utc.iso8601(6) }.merge(settings.expiry_item)
+    # Returns an expiries item for the member with the given key, expiring at `expires_at`
+    def self.expiry_item(key_hash, expires_at)
+      { 'key' => key_hash, 'expires_at' => expires_at.utc.iso8601(6) }
     end
 
     # Returns a tombstones item for the member a partial list excluded, whose tombstone key is `key_hash`, holding the
@@ -102,27 +103,6 @@ module LaForge
       key = config.key_of(member)
       with(include: others(config, include, key) + [member], exclude: others(config, exclude, key), withdrawn: others(config, withdrawn, key), pending: pending + [item],
            no_tombstone: others(config, no_tombstone, key), expiries: expiries_with(config, key, expiry))
-    end
-
-    # Returns the stored value for this member list with each expiries item that expires on `source_id` and was made
-    # before `recorded_at` expiring at `recorded_at`, or nil when no item changes. An item that already expires by then
-    # is left as it is. An item not among `saved`, the items as the member list was last saved, was made now. An item
-    # whose key a forge has renamed since, as to a tombstone, is still the saved one, since it matches a saved item
-    # whose key the member list no longer names in everything but the key. Only the items the block is true for.
-    def expired_on(source_id, recorded_at, saved: [])
-      keys = self.expiries.map { |item| item['key'] }
-      renamed = saved.reject { |item| keys.include?(item['key']) }.map { |item| item.except('key') }
-      changed = false
-      expiries = self.expiries.map do |item|
-        made_at = saved.include?(item) || renamed.include?(item.except('key')) ? Time.iso8601(item['recorded_at']) : Time.current
-        next item unless item['expires_on_source_id'] == source_id && recorded_at > made_at
-        next item unless yield(item)
-        next item if item['expires_at'] && Time.iso8601(item['expires_at']) <= recorded_at
-
-        changed = true
-        item.merge('expires_at' => recorded_at.utc.iso8601(6))
-      end
-      with(expiries: expiries) if changed
     end
 
     # Returns the stored value for a partial list that withdraws every member this one names except new members and
@@ -187,16 +167,9 @@ module LaForge
       no_tombstone.any? { |member| config.key_of(member) == key }
     end
 
-    # Returns :include or :exclude for the member with the given key as this member list was recorded, or nil when it
-    # doesn't cover the member. An inclusion or exclusion that has expired still counts. A complete list excludes every
-    # member it does not include.
-    def recorded_coverage(config, key)
-      return :include if includes?(config, key)
-      return :exclude unless partial? && exclude.none? { |member| config.key_of(member) == key }
-    end
-
-    # Returns whether `other` covers every member as this member list does (see `recorded_coverage`). A member in both
-    # the include and exclude lists counts as included.
+    # Returns whether `other` covers every member as this member list was recorded to, including, excluding or not
+    # covering each one. An inclusion or exclusion that has expired still counts, a complete list excludes every member
+    # it does not include, and a member in both the include and exclude lists counts as included.
     def same_recorded_coverage?(config, other)
       keys = ->(members) { members.map { |member| config.key_of(member) }.to_set }
       excluded = ->(list) { keys.(list.exclude) - keys.(list.include) }
