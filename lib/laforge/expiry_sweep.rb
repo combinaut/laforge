@@ -40,7 +40,7 @@ module LaForge
     def run(rows)
       events, states = rows.select { |row| row.trigger.waits_on?(row, source_id) }.partition { |row| !row.trigger.compares_values? }
       fire(events)
-      expire_members
+      fire_membership_expiries
       fire(states)
     end
 
@@ -59,10 +59,10 @@ module LaForge
       rows.filter_map { |row| (at = row.trigger.fires_at(row, self)) && [row, at] }.each { |row, at| row.expire(at) }
     end
 
-    def expire_members
+    def fire_membership_expiries
       @recorded.each do |recorded|
         config = laforge.associations[recorded.rule_name]
-        TrackedAssociation.new(laforge.record, config).expire_members_on(source_id, recorded) if config
+        TrackedAssociation.new(laforge.record, config).fire_membership_expiries(source_id, recorded) if config
       end
     end
   end

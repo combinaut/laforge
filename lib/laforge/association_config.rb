@@ -306,7 +306,7 @@ module LaForge
     private
 
     def normalize_member(member, attributes:, edit:)
-      member = member_hash(member)
+      member = member_hash(member, attributes: attributes)
       assert_key_unwrapped!(member)
       return named_tombstone(member, attributes: attributes) if tombstone?(member)
 
@@ -318,11 +318,15 @@ module LaForge
     end
 
     # Returns `member`, a saved record, a Tombstone or a hash, as a hash with string keys. A record gives its key hash.
-    # Raises for a record of another model, and for an unsaved one.
-    def member_hash(member)
+    # Raises for a record of another model, and for an unsaved one, saying to pass its attributes as a hash only when
+    # `attributes` allows a new member.
+    def member_hash(member, attributes:)
       if member.is_a?(::ActiveRecord::Base)
         raise InvalidValue, "#{owner_class.name}##{name} members must be #{klass.name} records, not #{member.class.name}" unless member.is_a?(klass)
-        raise InvalidValue, "Cannot list an unsaved #{klass.name} in #{owner_class.name}##{name}; save it first, or pass its attributes as a hash" if member.new_record?
+        if member.new_record?
+          raise InvalidValue, "Cannot list an unsaved #{klass.name} in #{owner_class.name}##{name}; save it first, or pass its attributes as a hash" if attributes
+          raise InvalidValue, "Cannot name an unsaved #{klass.name} in #{owner_class.name}##{name}; save it first, then pass the record or its #{klass.primary_key}"
+        end
 
         member = key_hash(member)
       end
@@ -355,7 +359,7 @@ module LaForge
       assert_placeholder_key!(member) if member.key?(NEW_MEMBER)
       return member unless primary_keyed? && member[klass.primary_key].nil?
 
-      raise ArgumentError, "#{owner_class.name}##{name} members are named here by #{klass.primary_key}, which a new member does not have yet" unless attributes
+      raise ArgumentError, "#{owner_class.name}##{name} members are named here by #{klass.primary_key}, so a new member can't be named until it is saved. Pass the saved #{klass.name} record, or its #{klass.primary_key}" unless attributes
 
       member.key?(NEW_MEMBER) ? member : member.merge(NEW_MEMBER => SecureRandom.hex(8))
     end

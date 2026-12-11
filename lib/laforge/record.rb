@@ -69,9 +69,13 @@ module LaForge
         self.value_matchers = {}
       end
 
-      # Returns the AssociationConfig of the tracked association `name`
+      # Returns the AssociationConfig of the tracked association `name`. Raises InvalidAttributeName, naming the tracked
+      # associations, when the model doesn't track `name`.
       def association(name)
-        associations.fetch(name.to_s)
+        associations.fetch(name.to_s) do
+          tracked = associations.any? ? "Pass one of #{associations.keys.join(', ')}, or declare" : 'Declare'
+          raise InvalidAttributeName, "#{model.name}##{name} is not a tracked association. #{tracked} it with `laforged associations:`"
+        end
       end
 
       # Returns the matcher for `attribute`, kept until `laforged` is called on the model again. The model's first one

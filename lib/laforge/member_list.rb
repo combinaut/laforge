@@ -133,14 +133,21 @@ module LaForge
     end
 
     # Returns the key hashes of the members this member list included or withdrew that are not among `members`, except
-    # new members and tombstones. A member list of `members` replacing this one withdraws them.
+    # new members, tombstones and members whose inclusion no longer counts. A member list of `members` replacing this
+    # one withdraws them.
     def left_out_by(config, members)
       listed = members.map { |member| config.key_of(member) }
-      (include + withdrawn).map { |member| config.key_hash(member) }.uniq.reject { |member| listed.include?(config.key_of(member)) || config.unsaved?(member) }
+      (counting_include(config) + withdrawn).map { |member| config.key_hash(member) }.uniq.reject { |member| listed.include?(config.key_of(member)) || config.unsaved?(member) }
     end
 
     def includes?(config, key)
       include.any? { |member| config.key_of(member) == key }
+    end
+
+    # Returns the included members a member list replacing this one withdraws when it leaves them out: all of a complete
+    # list's, whose expired inclusions exclude the member anyway, and a partial list's that have not expired
+    def counting_include(config)
+      partial? ? include.reject { |member| expired?(config, config.key_of(member)) } : include
     end
 
     # Returns the pending items of the members whose inclusion has not expired
