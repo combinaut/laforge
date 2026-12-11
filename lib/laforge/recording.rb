@@ -40,10 +40,11 @@ module LaForge
     # `precedence:` covers everything the call records, members' attributes included (see `record_data_entry`).
     # The attributes of an attribute group are recorded together, on the record and on members alike.
     # `expires_at:`, `expires_on:` and `expires_when:` expire what the call records, and a precedence passed with it
-    # (see Expiring). Recording again replaces the expiry, and leaving them out clears it. With `:complete` or
-    # `:partial`, the member list expires as a whole, and what it says about its members is recorded on them with the
-    # same expiry. With `:edit`, the expiry goes to each member the call includes or excludes and to a precedence passed
-    # with it, and not to the member list (see MemberList).
+    # (see Expiring). Recording again replaces the expiry, and leaving them out clears it. Membership takes
+    # `expires_at:` alone, since an expiry on a source applies to values. With `:complete` or `:partial`, the member
+    # list expires as a whole at `expires_at:`, and what it says about its members is recorded on them with the whole
+    # expiry. With `:edit`, `expires_at:` goes to each member the call includes or excludes, and not to the member
+    # list (see MemberList). A precedence passed with either takes the whole expiry.
     # A part of the payload wrapped with `LaForge.with_settings` takes the wrapper's settings in place of the call's.
     # Once everything is recorded, expires what the recording fires (see ExpirySweep).
     def record_data_entries(attributes_hash, source, precedence: NOT_GIVEN, mode: :complete, expires_at: nil, expires_on: nil, expires_when: nil)
@@ -59,9 +60,10 @@ module LaForge
       recorded_at = Time.current
       sweeping(DataSource.normalize_source_id(source) => recorded_at) do
         payload.each do |attribute_name, value|
+          where = RecordingSettings.wrapped?(value) ? "the wrapper on #{attribute_name}" : 'this call'
           value, field_settings = settings.for(value)
           config = associations[attribute_name.to_s]
-          config&.assert_no_match!(field_settings)
+          config&.assert_no_match!(field_settings, instead: "Leave precedence: out of #{where}, or pass expires_when: :changes or :records.") if field_settings.precedence_given?
           if config && edit
             TrackedAssociation.new(record, config).edit(value, source, settings: field_settings)
           elsif config
@@ -242,9 +244,8 @@ module LaForge
     # @api private
     # Writes the source's entry for the attribute in memory, with the settings' entry expiry, and the precedence rule
     # for the attribute, or its attribute group, when the settings give a precedence, and notes what was recorded for
-    # the recording's sweep. `edited` is the key of the one member an edit named. Recording onto an entry marked for
-    # destruction undoes the unsaved removal.
-    def write_data_entry(attribute_name, value, source, settings: RecordingSettings::DEFAULT, recorded_at: Time.current, edited: nil)
+    # the recording's sweep. Recording onto an entry marked for destruction undoes the unsaved removal.
+    def write_data_entry(attribute_name, value, source, settings: RecordingSettings::DEFAULT, recorded_at: Time.current)
       source_id = DataSource.normalize_source_id(source)
       data_entry = filter_data_entries_in_memory(attributes: attribute_name, sources: source_id).first
       first_entry = data_entry.nil?
@@ -257,9 +258,8 @@ module LaForge
       note_recorded(data_entry, recorded_at, before)
       rule_name = self.class.group_of(attribute_name) || attribute_name.to_s
       rule = write_precedence_rule(rule_name, source_id, settings, made_at: (recorded_at if @replaying)) if settings.precedence_given?
-      lists = compared_member_lists(attribute_name.to_s, previous, data_entry.value) if associations.key?(attribute_name.to_s)
-      changed = provides_another_value?(attribute_name, previous, data_entry.value, lists, first_entry)
-      sweep_of(source_id, recorded_at).note(rule_name, recorded_at, changed: changed, lists: lists, edited: edited)
+      changed = provides_another_value?(attribute_name, previous, data_entry.value, first_entry)
+      sweep_of(source_id, recorded_at).note(rule_name, recorded_at, changed: changed)
       note_replayed(rule_name, recorded_at, [data_entry, rule]) if @replaying
     end
 
@@ -328,18 +328,20 @@ module LaForge
 
     # Returns whether `value`, recorded from a source for `attribute_name`, differs from `previous`, the value of the
     # source's entry for it before, which is when they don't match (see ValueMatcher). A source with no entry has no
-    # previous value, so its `first_entry` differs. For a tracked association, `lists`, the source's member lists before
-    # and after, differ when they cover some member differently (see `MemberList#same_recorded_coverage?`), whatever else
+    # previous value, so its `first_entry` differs. For a tracked association, the source's member lists before and
+    # after differ when they cover some member differently (see `MemberList#same_recorded_coverage?`), whatever else
     # they hold, and a source with no member list covers no member, so its first one counts only when it covers some.
-    def provides_another_value?(attribute_name, previous, value, lists, first_entry)
-      return !lists.first.same_recorded_coverage?(associations[attribute_name.to_s], lists.last) if lists
+    def provides_another_value?(attribute_name, previous, value, first_entry)
+      config = associations[attribute_name.to_s]
+      return !compared_member_lists(attribute_name.to_s, previous, value).then { |before, after| before.same_recorded_coverage?(config, after) } if config
 
       first_entry || !self.class.value_matcher(attribute_name).matches?(previous, value)
     end
 
-    # Returns the rows a sweep can fire, which are the record's entries and rules with an expiry on a source
+    # Returns the rows a sweep can fire, which are the record's entries and rules with an expiry on a source. A member
+    # list's entry stored with one, from before membership expired only at a time, is left out, so it never fires.
     def waiting_rows
-      (record.data_entries.to_a + waiting_rules).select { |row| row.expires_on_source_id.present? }
+      (record.data_entries.to_a + waiting_rules).select { |row| row.expires_on_source_id.present? && !(row.is_a?(DataEntry) && associations.key?(row.attribute_name)) }
     end
 
     # Returns the record's rules, or nothing when a saved record whose rules aren't loaded has none with an expiry on a

@@ -285,12 +285,24 @@ module LaForge
       end
     end
 
-    # Raises for `settings` that expire on a match, since a member list has no value to compare
-    def assert_no_match!(settings)
+    # Raises for `settings` that expire on a match, given to the source's precedence rule on the association, which has
+    # no value to compare. `instead` says what the caller should change.
+    def assert_no_match!(settings, instead:)
       return unless settings.trigger.compares_values?
 
-      raise ArgumentError, "#{owner_class.name}##{name} is a tracked association, whose member lists have no value to match, so expires_when: :matches can't expire it. " \
-                           "Leave out expires_when: to expire it once the source covers a member differently, or wrap a member's attribute with LaForge.with_settings(expires_when: :matches)"
+      raise ArgumentError, "#{owner_class.name}##{name} is a tracked association, whose precedence rule has no value to match, so expires_when: :matches can't expire it. #{instead}"
+    end
+
+    # Raises for `settings`, a member's, that give a precedence expiring on a match, when `attributes`, the member's
+    # fields, name a nested tracked association without a wrapper of their own, whose precedence rule takes them
+    def assert_no_match_below!(attributes, settings)
+      return unless settings.precedence_given? && settings.trigger.compares_values?
+
+      (attributes || {}).each do |field, value|
+        next if RecordingSettings.wrapped?(value)
+
+        nested_config(field)&.assert_no_match!(settings, instead: "Wrap the member's #{field} with LaForge.with_settings of its own, or give the member's precedence expires_when: :changes or :records.")
+      end
     end
 
     # Returns `members` without those whose referenced record does not exist
@@ -392,7 +404,7 @@ module LaForge
 
       value, settings = RecordingSettings::DEFAULT.for(value)
       nested = nested_config(field)
-      nested&.assert_no_match!(settings)
+      nested&.assert_no_match!(settings, instead: "Leave precedence: out of the wrapper on #{field}, or give it expires_when: :changes or :records.") if settings.precedence_given?
       RecordingSettings.assert_none_in!(value, where: "#{klass.name}##{field} on members of #{owner_class.name}##{name}") unless nested
       if !attributes
         raise ArgumentError, "#{owner_class.name}##{name} members are named here by key only (#{key.join(', ')}), not #{field}"
@@ -410,11 +422,11 @@ module LaForge
     # Raises when `value`, a member's list for the nested tracked association `nested`, is invalid. A collection's list
     # in an edit is validated as edits. Each member is read without its own wrapper, as recording reads it, so a wrapper
     # anywhere else in the member, such as around its key, raises now rather than when a forge records it. So does a
-    # wrapper that expires a member on a match.
+    # member's wrapper whose precedence would expire on a match on a tracked association below it.
     def assert_nested_list!(nested, value, edit:)
       unwrap = lambda do |member|
         unwrapped, settings = RecordingSettings::DEFAULT.for(member)
-        nested.assert_no_match!(settings)
+        nested.assert_no_match_below!(unwrapped, settings) if unwrapped.is_a?(Hash)
         unwrapped
       end
       if edit && nested.collection? && !value.nil?

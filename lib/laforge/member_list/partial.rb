@@ -76,8 +76,7 @@ module LaForge
         covered = members.select { |member| decision(config, config.key_of(member)) }
         return if covered.empty?
 
-        settings = RecordingSettings.new(expiry: Expiring::NONE.merge(expires_at: at))
-        with(expiries: covered.inject(expiries) { |items, member| items_without(config, items, config.key_of(member)) + [MemberList.expiry_item(config.key_hash(member), settings, at)] })
+        with(expiries: covered.inject(expiries) { |items, member| items_without(config, items, config.key_of(member)) + [MemberList.expiry_item(config.key_hash(member), at)] })
       end
 
       # Returns the stored value for this member list no longer covering the member named by the key hash `member`. It

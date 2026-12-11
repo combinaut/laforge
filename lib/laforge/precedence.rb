@@ -131,7 +131,7 @@ module LaForge
         raise ArgumentError, "#{where}: expires_when: :matches compares a rule's source's value for one attribute with that of expires_on:, and a rule for every attribute has no one value to compare. " \
                              "#{instead}, or expire this one with expires_when: :changes or :records"
       end
-      associations[name]&.assert_no_match!(settings)
+      associations[name]&.assert_no_match!(settings, instead: 'Pass expires_when: :changes or :records.')
       if source_ids.include?(settings.expiry[:expires_on_source_id])
         raise ArgumentError, "#{record.class.name}##{name}: expires_when: :matches compares each source's value with that of expires_on:, which is one of these sources, so its rule would match itself. " \
                              'Leave that source out, or leave out expires_when:'

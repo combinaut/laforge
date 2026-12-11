@@ -24,20 +24,11 @@ module LaForge
       raise NotImplementedError
     end
 
-    # Returns whether `recorded`, a member list from the source, fires an expiry on the member with the given key
-    def fires_for_member?(_recorded, _config, _key)
-      false
-    end
-
     # `Changes` is used for `expires_when: :changes`, which fires on the first value from the source that differs from
     # its own entry, made after the change
     class Changes < ExpiryTrigger
       def fires_at(row, sweep)
         first_after_change(row, sweep.recorded_for(row).select(&:changed))
-      end
-
-      def fires_for_member?(recorded, config, key)
-        recorded.coverage_changed?(config, key)
       end
     end
 
@@ -63,15 +54,10 @@ module LaForge
     end
 
     # `Records` is used for `expires_when: :records`, which fires on the first value from the source made after the
-    # change, whatever the value. A member list fires an expiry on a member when it covers the member, or for an edit,
-    # when the edit names the member.
+    # change, whatever the value
     class Records < ExpiryTrigger
       def fires_at(row, sweep)
         first_after_change(row, sweep.recorded_for(row))
-      end
-
-      def fires_for_member?(recorded, config, key)
-        recorded.names_member?(config, key)
       end
     end
 

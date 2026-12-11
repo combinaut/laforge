@@ -5,22 +5,7 @@ module LaForge
   class ExpirySweep
     # What one write recorded from the source, for the attribute, attribute group or association `rule_name`, at `at`:
     # - changed: whether it differs from the source's entry (see `Recording#provides_another_value?`)
-    # - lists: for a tracked association, the source's member lists before and after. nil when the write is only known
-    #   from an entry's `recorded_at` (see `Recording#note_replayed`), which counts for every member.
-    # - edited: the key of the one member an edit named, as `lists` name it, or nil
-    Recorded = Struct.new(:rule_name, :at, :changed, :lists, :edited, keyword_init: true) do
-      # Returns whether the source covers the member differently after the write
-      def coverage_changed?(config, key)
-        lists.nil? || lists.map { |list| list.recorded_coverage(config, key) }.uniq.size > 1
-      end
-
-      # Returns whether the write says something about the member
-      def names_member?(config, key)
-        return true if lists.nil?
-
-        edited ? edited == key : !lists.last.recorded_coverage(config, key).nil?
-      end
-    end
+    Recorded = Struct.new(:rule_name, :at, :changed, keyword_init: true)
 
     attr_reader :laforge, :source_id, :at
 
@@ -31,16 +16,15 @@ module LaForge
       @recorded = []
     end
 
-    def note(rule_name, at, changed:, lists: nil, edited: nil)
-      @recorded << Recorded.new(rule_name: rule_name, at: at, changed: changed, lists: lists, edited: edited)
+    def note(rule_name, at, changed:)
+      @recorded << Recorded.new(rule_name: rule_name, at: at, changed: changed)
     end
 
-    # Expires each of `rows` that waits on the source and whose trigger fires, then what member lists fire. Triggers that
-    # compare values go last, since an expired entry provides no value, and each kind is read before any of it expires.
+    # Expires each of `rows` that waits on the source and whose trigger fires. Triggers that compare values go last,
+    # since an expired entry provides no value, and each kind is read before any of it expires.
     def run(rows)
       events, states = rows.select { |row| row.trigger.waits_on?(row, source_id) }.partition { |row| !row.trigger.compares_values? }
       fire(events)
-      fire_membership_expiries
       fire(states)
     end
 
@@ -57,13 +41,6 @@ module LaForge
 
     def fire(rows)
       rows.filter_map { |row| (at = row.trigger.fires_at(row, self)) && [row, at] }.each { |row, at| row.expire(at) }
-    end
-
-    def fire_membership_expiries
-      @recorded.each do |recorded|
-        config = laforge.associations[recorded.rule_name]
-        TrackedAssociation.new(laforge.record, config).fire_membership_expiries(source_id, recorded) if config
-      end
     end
   end
 end

@@ -24,7 +24,8 @@ require 'spec_helper'
 # it. One keyed by primary key is not, and a source listing it without its id creates a new one. Entries alone never
 # recreate a record.
 #
-# Every example carries a `capability:` id. Retired ids (C09 C10 C11 C23 C35 C48 C66 C67 C76 C82 C83 C84) are not reused.
+# Every example carries a `capability:` id. Retired ids (C09 C10 C11 C23 C35 C48 C66 C67 C76 C82 C83 C84 C146 C154 C178
+# C185 C186 C187 C188 C189 C191 C201 C206) are not reused.
 describe 'Association tracking capabilities' do
   include ActiveSupport::Testing::TimeHelpers
 
@@ -2195,22 +2196,75 @@ describe 'Association tracking capabilities' do
       end
     end
 
-    it 'expires a member list once the source it expires on provides a member list that covers a member differently', capability: 'C184' do
-      place.record_data_entries({ place_categories: categories(bakery) }, low, mode: :partial)
-      place.record_data_entries({ place_categories: categories(cafe) }, high)
-      place.record_data_entries({ place_categories: categories(bakery) }, top, mode: :partial, expires_on: high)
-      place.forge!
-      place.reload.record_data_entries({ name: 'Harbor Building' }, high) # another attribute
-      place.forge!
-      place.reload.record_data_entries({ place_categories: categories(cafe) }, high) # the same member list, as an import that runs again
-      place.forge!
-      expect(categories_of(place)).to contain_exactly(cafe, bakery)
+    it 'gives an expiry on a source to the values a member list holds pending, and not to the member list', capability: 'C184' do
+      place.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, low) }
+      place.reload.forge! { place.record_data_entries({ tenants: { include: [tenant('T-1', unit: '2B')] } }, top, mode: :partial, expires_on: high) }
+      expect(place.data_entries.with_source(top).sole).to have_attributes(expires_at: nil, expires_on_source: nil, expires_when: 'changes')
+      expect(Tenant.sole.data_entries.with_source(top).with_attribute(:unit).sole.expires_on_source).to eq(high)
 
-      place.reload.record_data_entries({ place_categories: categories(cafe, florist) }, high)
-      place.forge!
+      place.reload.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', unit: '3C')] }, high) } # high's first member list, and a unit
+
+      expect(place.data_entries.with_source(top).sole.expires_at).to be_nil
+      expect(place.reload.tenants.pluck(:name)).to eq(['Corner Café'])
+      expect(Tenant.sole.data_entries.with_source(top).with_attribute(:unit).sole.expires_at).to be_within(1.minute).of(Time.current)
+      expect(Tenant.sole.unit).to eq('3C')
+    end
+
+    it "leaves a member list stored with an expiry on a source, from before membership expired only at a time, as it is", capability: 'C317' do
+      place.forge! { place.record_data_entries({ place_categories: categories(bakery) }, top, mode: :partial) }
+      place.data_entries.with_source(top).sole.update_columns(expires_on_source_id: low.id)
+
+      place.reload.forge! { place.record_data_entries({ place_categories: categories(cafe) }, low) }
+
+      expect(place.data_entries.with_source(top).sole.expires_at).to be_nil
+      expect(categories_of(place)).to contain_exactly(cafe, bakery)
+    end
+
+    it "keeps an edit's member stored with an expiry on a source, from before membership expired only at a time, and leaves it out of membership_expiries", capability: 'C325' do
+      place.forge! { place.record_data_entries({ place_categories: categories(cafe, bakery) }, low, mode: :partial) }
+      place.reload.forge! { place.record_data_entries({ place_categories: { exclude: categories(bakery) } }, top, mode: :edit) }
+      entry = place.data_entries.with_source(top).sole
+      entry.update_columns(value: entry.value.merge('expiries' => [{ 'key' => { 'category_id' => bakery.id }, 'recorded_at' => 1.day.ago.utc.iso8601(6), 'expires_on_source_id' => low.id }]))
+
+      place.reload.forge! { place.record_data_entries({ place_categories: { include: categories(cafe, bakery, florist) } }, low, mode: :partial) }
 
       expect(categories_of(place)).to contain_exactly(cafe, florist)
-      expect(place.data_entries.with_source(top).sole).to have_attributes(expires_at: be_within(1.minute).of(Time.current), expires_on_source: high)
+      expect(place.data_entries.membership_expiries(:place_categories)).to be_empty
+    end
+
+    it "expires a precedence on the association on a source only once that source's member list covers some member differently", capability: 'C322' do
+      place.forge! { place.record_data_entries({ place_categories: categories(cafe) }, high) }
+      place.reload.forge! { place.record_data_entries({ place_categories: categories(bakery) }, top, mode: :partial, precedence: 50, expires_on: high) }
+      rule = -> { place.reload.precedence_rules.find_by!(attribute_name: 'place_categories', source: top) }
+
+      place.reload.forge! { place.record_data_entries({ name: 'Harbor Hall' }, high) } # another attribute
+      place.reload.forge! { place.record_data_entries({ place_categories: categories(cafe) }, high) } # the same member list
+      expect(rule.call.expires_at).to be_nil
+
+      place.reload.forge! { place.record_data_entries({ place_categories: categories(cafe, florist) }, high) }
+      expect(rule.call.expires_at).to be_within(1.minute).of(Time.current)
+      expect(place.data_entries.with_source(top).sole.expires_at).to be_nil
+    end
+
+    it "ends a precedence on the association on a source's first member list only when that list covers some member", capability: 'C324' do
+      place.forge! { place.record_data_entries({ place_categories: categories(bakery) }, top, mode: :partial, precedence: 50, expires_on: high) }
+      rule = -> { place.reload.precedence_rules.find_by!(attribute_name: 'place_categories', source: top) }
+
+      place.reload.forge! { place.record_data_entries({ place_categories: { include: [] } }, high, mode: :partial) }
+      expect(rule.call.expires_at).to be_nil
+
+      place.reload.forge! { place.record_data_entries({ place_categories: categories(cafe) }, high, mode: :partial) }
+      expect(rule.call.expires_at).to be_within(1.minute).of(Time.current)
+    end
+
+    it 'keeps a precedence on the association through a member the source lists again by its tombstone', capability: 'C323' do
+      place.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books')] }, low) }
+      place.reload.forge! { place.record_data_entries({ tenants: { exclude: [{ id: Tenant.find_by!(name: 'Corner Café').id }] } }, top, mode: :partial, precedence: 50, expires_on: low) }
+
+      place.reload.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books')] }, low) } # no id for the removed row
+
+      expect(place.reload.precedence_rules.find_by!(attribute_name: 'tenants', source: top).expires_at).to be_nil
+      expect(place.tenants.pluck(:name)).to eq(['Harbor Books'])
     end
 
     it 'records what an expiring member list says about members with its expiry, so their attributes fall back with it', capability: 'C129' do
@@ -2808,28 +2862,48 @@ describe 'Association tracking capabilities' do
       expect(tenant_names).to contain_exactly('Corner Café', 'Harbor Books', 'Florist')
     end
 
-    it "expires a member's inclusion or exclusion once the source it expires on covers the member differently, and replaces or clears it when the member is edited again", capability: 'C135' do
-      place.record_data_entries({ place_categories: categories(cafe, bakery) }, low, mode: :partial)
-      place.record_data_entries({ place_categories: { exclude: categories(bakery), include: categories(florist) } }, top, mode: :edit, expires_on: low)
-      place.save!
-      place.forge!
-      place.reload.record_data_entries({ place_categories: categories(cafe, bakery) }, low, mode: :partial) # the same member list
-      place.forge!
-      expect(categories_of(place)).to contain_exactly(cafe, florist)
-
-      place.reload.record_data_entries({ place_categories: { include: categories(cafe, florist), exclude: categories(bakery) } }, low, mode: :partial)
-      place.forge!
-      expect(categories_of(place)).to contain_exactly(cafe, florist) # low's own coverage decides the bakery and the florist
-      expect(place.data_entries.membership_expiries(:place_categories).map { |item| item[:expires_at] }).to all(be_within(1.minute).of(Time.current))
-
+    it "replaces a member's expiry when the member is edited again, and clears it when the edit gives none", capability: 'C135' do
+      place.forge! { place.record_data_entries({ place_categories: categories(cafe, bakery) }, low, mode: :partial) }
       place.reload.record_data_entries({ place_categories: { exclude: categories(bakery) } }, top, mode: :edit, expires_at: 1.week.from_now)
       place.record_data_entries({ place_categories: { exclude: categories(bakery) } }, top, mode: :edit) # again, permanently
       place.forge!
       travel 8.days do
         place.reload.forge!
       end
-      expect(categories_of(place)).to contain_exactly(cafe, florist)
-      expect(place.data_entries.membership_expiries(:place_categories).map { |item| item[:key] }).to eq([{ 'category_id' => florist.id }])
+
+      expect(categories_of(place)).to eq([cafe])
+      expect(place.data_entries.membership_expiries(:place_categories)).to be_empty
+    end
+
+    it "gives an edit's expiry on a source to the values it records, and leaves the member's inclusion and exclusion as they are", capability: 'C318' do
+      place.forge! { place.record_data_entries({ place_categories: categories(cafe, bakery) }, low, mode: :partial) }
+      place.reload.forge! { place.record_data_entries({ place_categories: { exclude: categories(bakery), include: categories(florist) } }, top, mode: :edit, expires_on: low) }
+      expect(place.data_entries.membership_expiries(:place_categories)).to be_empty
+
+      place.reload.forge! { place.record_data_entries({ place_categories: { include: categories(cafe, bakery), exclude: categories(florist) } }, low, mode: :partial) }
+
+      expect(categories_of(place)).to contain_exactly(cafe, florist) # top's edit still decides the bakery and the florist
+    end
+
+    it "expires the values an edit records on a source's recording, and their member's inclusion only at its time", capability: 'C319' do
+      place.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', unit: '1A')] }, low) }
+      place.reload.forge! { place.record_data_entries({ tenants: [tenant('T-1', unit: '2B')] }, top, mode: :edit, expires_on: low, expires_at: 1.week.from_now) }
+      expect(place.data_entries.membership_expiries(:tenants).sole).to include(expires_at: be_within(1.second).of(1.week.from_now))
+      expect(Tenant.sole.data_entries.with_source(top).with_attribute(:unit).sole).to have_attributes(expires_on_source: low, expires_at: be_within(1.second).of(1.week.from_now))
+
+      place.reload.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', unit: '3C')] }, low) }
+
+      expect(Tenant.sole.unit).to eq('3C')
+      expect(place.data_entries.membership_expiries(:tenants).sole).to include(expires_at: be_within(1.second).of(1.week.from_now))
+    end
+
+    it 'excludes a member from a complete list with an expiry on a source, which the exclusion does not take', capability: 'C320' do
+      place.forge! { place.record_data_entries({ place_categories: categories(cafe, bakery) }, top) }
+
+      place.reload.forge! { place.record_data_entries({ place_categories: { exclude: categories(bakery) } }, top, mode: :edit, expires_on: low) }
+      place.reload.forge! { place.record_data_entries({ place_categories: categories(cafe, bakery, florist) }, low) }
+
+      expect(categories_of(place)).to eq([cafe])
     end
 
     it 'records nothing an expired inclusion said about a member, and keeps it pending in the member list', capability: 'C140' do
@@ -2879,95 +2953,12 @@ describe 'Association tracking capabilities' do
       expect(place.reload.data_entries.with_source(top).sole.expires_at).to be_nil
     end
 
-    it "expires a member's saved exclusion on a source's member list though another member of the list was edited since", capability: 'C146' do
-      place.record_data_entries({ place_categories: categories(cafe) }, low, mode: :partial)
-      place.record_data_entries({ place_categories: { exclude: categories(bakery) } }, top, mode: :edit, expires_on: low)
-      place.save!
-      place.record_data_entries({ place_categories: categories(florist) }, top, mode: :edit) # another member, not saved yet
-      place.record_data_entries({ place_categories: categories(cafe, bakery) }, low, mode: :partial)
-      place.forge!
-
-      expect(categories_of(place)).to contain_exactly(cafe, bakery, florist)
-    end
-
-    it "keeps a member's inclusion or exclusion while the source it expires on covers only other members differently", capability: 'C185' do
-      place.record_data_entries({ place_categories: categories(cafe, bakery) }, low, mode: :partial)
-      place.record_data_entries({ place_categories: { exclude: categories(bakery) } }, top, mode: :edit, expires_on: low)
-      place.forge!
-
-      place.reload.record_data_entries({ place_categories: categories(cafe, bakery, florist) }, low, mode: :partial) # now covers the florist, and covers nothing else differently
-      place.forge!
-
-      expect(categories_of(place)).to contain_exactly(cafe, florist)
-      expect(place.data_entries.membership_expiries(:place_categories).sole[:expires_at]).to be_nil
-    end
-
-    it "keeps a member's inclusion through a source's first member list when it doesn't cover that member", capability: 'C186' do
-      place.record_data_entries({ place_categories: { include: categories(bakery) } }, top, mode: :edit, expires_on: low)
-      place.forge!
-
-      place.reload.record_data_entries({ place_categories: categories(cafe) }, low, mode: :partial) # names only the cafe
-      place.forge!
-
-      expect(categories_of(place)).to contain_exactly(cafe, bakery)
-      expect(place.data_entries.membership_expiries(:place_categories).sole[:expires_at]).to be_nil
-    end
-
-    it "expires a member's inclusion on a source's first member list when it is complete and leaves that member out", capability: 'C187' do
-      place.record_data_entries({ place_categories: { include: categories(bakery) } }, top, mode: :edit, expires_on: low)
-      place.forge!
-
-      place.reload.record_data_entries({ place_categories: [] }, low)
-      place.forge!
-
-      expect(categories_of(place)).to be_empty
-      expect(place.data_entries.membership_expiries(:place_categories).sole[:expires_at]).to be_within(1.minute).of(Time.current)
-    end
-
-    it "keeps a member's exclusion while the source it expires on provides the removed member again, by a tombstone it matches", capability: 'C188' do
-      place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books')] }, low)
-      place.forge!
-      place.record_data_entries({ tenants: { exclude: [{ id: Tenant.find_by!(name: 'Corner Café').id }] } }, top, mode: :edit, expires_on: low)
-      place.forge!
-
-      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books')] }, low) # unchanged, but with no id for the removed row
-      place.forge!
-
-      expect(place.reload.tenants.pluck(:name)).to eq(['Harbor Books'])
-      expect(place.data_entries.membership_expiries(:tenants).sole[:expires_at]).to be_nil
-    end
-
-    it "keeps a member list through a source's first member list when that list covers no member", capability: 'C189' do
-      place.record_data_entries({ place_categories: categories(bakery) }, top, mode: :partial, expires_on: low)
-      place.forge!
-
-      place.reload.record_data_entries({ place_categories: [] }, low, mode: :partial)
-      place.save!
-
-      expect(place.data_entries.with_source(top).sole.expires_at).to be_nil
-    end
-
     it 'counts a member a partial list both includes and excludes as included when comparing coverage', capability: 'C190' do
       config = Place.laforge.association(:tenants)
       both = LaForge::MemberList.new(LaForge::MemberList::Partial.value(include: [{ 'id' => 1 }], exclude: [{ 'id' => 1 }]))
       included = LaForge::MemberList.new(LaForge::MemberList::Partial.value(include: [{ 'id' => 1 }]))
 
       expect(both.same_recorded_coverage?(config, included)).to be(true)
-    end
-
-    it "matches a removed member to its tombstone before expiring the member list that holds the tombstone", capability: 'C191' do
-      place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books')] }, low)
-      place.forge!
-      corner_cafe = { id: Tenant.find_by!(name: 'Corner Café').id }
-      place.record_data_entries({ tenants: { include: [corner_cafe] } }, high, mode: :edit, expires_on: low)
-      place.record_data_entries({ tenants: { exclude: [corner_cafe] } }, top, mode: :partial, expires_on: low)
-      place.forge!
-
-      place.reload.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café'), tenant('T-2', name: 'Harbor Books'), tenant('T-3', name: 'Bay Books')] }, low) # a new tenant, and the removed one again
-      place.save!
-
-      expect(place.data_entries.with_source(top).sole.expires_at).to be_within(1.minute).of(Time.current)
-      expect(place.data_entries.membership_expiries(:tenants).find { |item| item[:source_id] == high.id }[:expires_at]).to be_nil
     end
 
     it 'gives a Rails form row its own settings when it is wrapped, included or destroyed', capability: 'C147' do
@@ -3033,18 +3024,6 @@ describe 'Association tracking capabilities' do
       expect(Tenant.sole.precedence_rules.find_by!(attribute_name: 'unit', source: high).expires_at).to eq(Time.utc(2026, 1, 3))
     end
 
-    it "expires a saved member list on a recording from the source it expires on, though an unsaved forge since cleared what it kept pending", capability: 'C154' do
-      travel_to(Time.utc(2026, 1, 1)) { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, high, expires_on: low) && place.save! }
-      travel_to(Time.utc(2026, 1, 2)) do
-        place.reload.forge # records Corner Café's pending item on the tenant and clears it from the member list, without saving
-        place.record_data_entries({ tenants: [tenant('T-2', name: 'Harbor Books')] }, low)
-        place.forge!
-      end
-
-      expect(place.data_entries.with_source(high).sole.expires_at).to eq(Time.utc(2026, 1, 2))
-      expect(place.reload.tenants.map(&:name)).to include('Harbor Books') # high's complete list has expired, so it does not exclude it
-    end
-
     it "expires a change recorded from a member list's pending items, and saved, on the source's list made after it and replayed by a later forge", capability: 'C155' do
       travel_to(Time.utc(2026, 1, 1)) { place.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, low) } }
       travel_to(Time.utc(2026, 1, 2)) { place.reload.record_data_entries({ tenants: [tenant('T-1', unit: LaForge.with_settings('1A', expires_on: low))] }, high, mode: :partial) && place.save! }
@@ -3094,18 +3073,6 @@ describe 'Association tracking capabilities' do
       expect(corner_cafe.precedence_rules.where(source: high).pluck(:attribute_name, :expires_at)).to contain_exactly(['unit', Time.utc(2026, 1, 3)], ['opening_hours', Time.utc(2026, 1, 3)])
       expect(corner_cafe.unit).to eq('2B')
       expect(corner_cafe.data_entries.with_source(low).with_attribute(:unit).sole).to have_attributes(value: '2B', recorded_at: Time.utc(2026, 1, 3))
-    end
-
-    it "expires a saved exclusion on a recording from the source it expires on, though an unsaved forge since renamed its member to a tombstone", capability: 'C178' do
-      travel_to(Time.utc(2026, 1, 1)) { place.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, low) } }
-      travel_to(Time.utc(2026, 1, 2)) { place.reload.record_data_entries({ tenants: { exclude: [Tenant.sole] } }, top, mode: :edit, expires_on: low) && place.save! }
-      travel_to(Time.utc(2026, 1, 3)) do
-        place.reload.forge # destroys the tenant on save and names it by a tombstone, without saving
-        place.record_data_entries({ tenants: [tenant('T-2', name: 'Harbor Books')] }, low)
-        place.forge!
-      end
-
-      expect(place.reload.data_entries.membership_expiries(:tenants)).to match([include(key: { 'tombstone' => anything }, expires_at: Time.utc(2026, 1, 3))])
     end
 
     it "raises at recording for settings around a nested member's key, and takes them around a nested list or its members", capability: 'C179' do
@@ -3176,7 +3143,7 @@ describe 'Association tracking capabilities' do
       record.reload
       rows = ->(entries) { entries.map { |entry| [entry.attribute_name, entry.source_id, entry.expires_at, entry.expires_on_source_id] }.sort_by(&:to_s) }
       tenants = record.tenants.order(:name).map { |member| [member.name, member.unit, rows.(member.data_entries)] }
-      expiries = record.data_entries.membership_expiries(:tenants).map { |item| [item[:source_id], item[:expires_at], item[:expires_on_source_id]] }.sort_by(&:to_s)
+      expiries = record.data_entries.membership_expiries(:tenants).map { |item| [item[:source_id], item[:expires_at]] }.sort_by(&:to_s)
       [record.name, tenants, rows.(record.data_entries), expiries]
     end
 
@@ -3217,7 +3184,8 @@ describe 'Association tracking capabilities' do
 
       expect(corner_cafe.data_entries.with_attribute(:unit).sole.expires_at).to be_within(1.second).of(1.week.from_now)
       expect(corner_cafe.data_entries.with_attribute(:name).sole.expires_at).to be_nil
-      expect(corner_cafe.data_entries.with_attribute(:opening_hours).sole.expires_on_source).to eq(high)
+      expect(corner_cafe.data_entries.with_attribute(:opening_hours).sole.expires_on_source).to be_nil # membership expires only at a time
+      expect(corner_cafe.opening_hours.sole.data_entries.with_attribute(:opens_at).sole.expires_on_source).to eq(high)
     end
 
     it 'gives a member of a list recorded whole an expiry of its own, after which a complete list excludes it', capability: 'C141' do
@@ -3255,31 +3223,49 @@ describe 'Association tracking capabilities' do
       expect { LaForge.with_settings('Harbor Building', expires_at: '2030-01-01') }.to raise_error(ArgumentError, /LaForge.with_settings: expires_at: must be a time/)
     end
 
-    it 'raises for expires_when: :matches on a member list, naming the association, wherever it is given', capability: 'C193' do
-      corner_cafe = place.tenants.create!(name: 'Corner Café')
-      message = /Place#tenants is a tracked association, whose member lists have no value to match.*Leave out expires_when:/
+    it "raises for expires_when: :matches on a tracked association's precedence rule, naming the association, and gives it to the members' values otherwise", capability: 'C193' do
+      message = 'Place#tenants is a tracked association, whose precedence rule has no value to match, so expires_when: :matches can\'t expire it. '
       matching = { expires_on: low, expires_when: :matches }
 
-      expect { place.record_data_entries({ tenants: [{ name: 'Florist' }] }, top, **matching) }.to raise_error(ArgumentError, message)
-      expect { place.record_data_entries({ tenants: [] }, top, **matching) }.to raise_error(ArgumentError, message)
-      expect { place.record_data_entries({ tenants: { exclude: [corner_cafe] } }, top, mode: :partial, **matching) }.to raise_error(ArgumentError, message)
-      expect { place.record_data_entries({ tenants: { include: [] } }, top, mode: :edit, precedence: 7, **matching) }.to raise_error(ArgumentError, message)
-      expect { place.record_data_entries({ tenants: LaForge.with_settings([{ name: 'Florist' }], **matching) }, top) }.to raise_error(ArgumentError, message)
-      expect { place.record_data_entries({ tenants: [LaForge.with_settings({ name: 'Florist' }, **matching)] }, top) }.to raise_error(ArgumentError, message)
-      expect { place.record_data_entries({ tenants: { exclude: [LaForge.with_settings(corner_cafe, **matching)] } }, top, mode: :edit) }.to raise_error(ArgumentError, message)
-      expect { place.record_data_entries({ marker: { label: 'Harbor' } }, top, **matching) }.to raise_error(ArgumentError, /Place#marker is a tracked association/)
-      expect { place.update_precedence_order([top], attribute: :tenants, **matching) }.to raise_error(ArgumentError, message)
-      expect { place.update_attribute_source_precedence(:tenants, top, 5, **matching) }.to raise_error(ArgumentError, message)
+      expect { place.record_data_entries({ tenants: { include: [] } }, top, mode: :edit, precedence: 7, **matching) }
+        .to raise_error(ArgumentError, "#{message}Leave precedence: out of this call, or pass expires_when: :changes or :records.")
+      expect { place.record_data_entries({ tenants: LaForge.with_settings([{ name: 'Florist' }], precedence: 7, **matching) }, top) }
+        .to raise_error(ArgumentError, "#{message}Leave precedence: out of the wrapper on tenants, or pass expires_when: :changes or :records.")
+      expect { place.record_data_entries({ marker: { label: 'Harbor' } }, top, precedence: 7, **matching) }.to raise_error(ArgumentError, /Place#marker is a tracked association/)
+      expect { place.update_precedence_order([top], attribute: :tenants, **matching) }.to raise_error(ArgumentError, "#{message}Pass expires_when: :changes or :records.")
+      expect { place.update_attribute_source_precedence(:tenants, top, 5, **matching) }.to raise_error(ArgumentError, "#{message}Pass expires_when: :changes or :records.")
+
+      place.forge! { place.record_data_entries({ tenants: [{ name: 'Florist' }, LaForge.with_settings({ name: 'Bay Books' }, **matching)] }, top, **matching) }
+
+      expect(place.data_entries.with_source(top).sole).to have_attributes(expires_on_source: nil, expires_when: 'changes')
+      expect(LaForge::DataEntry.where(record_type: 'Tenant', attribute_name: 'name').pluck(:expires_when, :expires_on_source_id)).to eq([['matches', low.id]] * 2)
     end
 
-    it 'raises for expires_when: :matches on a nested list before anything is saved', capability: 'C194' do
+    it 'raises for expires_when: :matches with a precedence on a nested list before anything is saved, and gives it to the nested members\' values otherwise', capability: 'C194' do
       matching = { expires_on: low, expires_when: :matches }
 
-      expect { place.record_data_entries({ tenants: [tenant('T-1', opening_hours: LaForge.with_settings(week('09:00'), **matching))] }, top) }
-        .to raise_error(ArgumentError, /Tenant#opening_hours is a tracked association/)
-      expect { place.record_data_entries({ tenants: [tenant('T-1', opening_hours: [LaForge.with_settings({ day: 1 }, **matching)])] }, top) }
-        .to raise_error(ArgumentError, /Tenant#opening_hours is a tracked association/)
+      expect { place.record_data_entries({ tenants: [tenant('T-1', opening_hours: LaForge.with_settings(week('09:00'), precedence: 7, **matching))] }, top) }
+        .to raise_error(ArgumentError, /Tenant#opening_hours is a tracked association.*Leave precedence: out of the wrapper on opening_hours/)
       expect(place.data_entries).to be_empty
+
+      place.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', opening_hours: [LaForge.with_settings({ day: 1, opens_at: '09:00' }, **matching)])] }, top) }
+
+      expect(Tenant.sole.data_entries.with_attribute(:opening_hours).sole).to have_attributes(expires_on_source: nil, expires_when: 'changes')
+      expect(OpeningHour.sole.data_entries.with_attribute(:opens_at).sole).to have_attributes(expires_on_source: low, expires_when: 'matches')
+    end
+
+    it "raises for a member wrapper whose precedence expires on a match over a nested list the member names, as the nested list's precedence rule takes it", capability: 'C321' do
+      place.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café', opening_hours: week('08:00'))] }, low) }
+      matching = { expires_on: low, expires_when: :matches }
+
+      expect { place.reload.record_data_entries({ tenants: [LaForge.with_settings(tenant('T-1', opening_hours: week('09:00')), precedence: 7, **matching)] }, top, mode: :partial) }
+        .to raise_error(ArgumentError, /Tenant#opening_hours is a tracked association, whose precedence rule has no value to match.*Wrap the member's opening_hours with LaForge.with_settings of its own/)
+      expect { place.reload.record_data_entries({ tenants: { include: [LaForge.with_settings(tenant('T-1', opening_hours: week('09:00')), precedence: 7, **matching)] } }, top, mode: :edit) }
+        .to raise_error(ArgumentError, /Tenant#opening_hours is a tracked association/)
+      expect(place.reload.data_entries.with_source(top)).to be_empty
+
+      place.forge! { place.record_data_entries({ tenants: [LaForge.with_settings(tenant('T-1', opening_hours: week('09:00')), **matching)] }, top, mode: :partial) }
+      expect(Tenant.sole.precedence_rules).to be_empty
     end
 
     it "expires an attribute of a member on a match, comparing with the source's value once a forge records it", capability: 'C195' do
@@ -3355,7 +3341,7 @@ describe 'Association tracking capabilities' do
       expect(Tenant.sole.data_entries.with_source(high).with_attribute(:unit).sole).to have_attributes(expires_at: nil)
     end
 
-    it 'expires a member list and a rule on the association when the source records its member list again', capability: 'C200' do
+    it 'expires a rule on the association when the source records its member list again, and leaves the member list', capability: 'C200' do
       travel_to(Time.utc(2026, 1, 1)) { place.record_data_entries({ place_categories: categories(bakery) }, low) && place.save! }
       travel_to(Time.utc(2026, 1, 2)) do
         place.reload.record_data_entries({ place_categories: categories(florist) }, high, precedence: 100, expires_on: low, expires_when: :records)
@@ -3364,23 +3350,8 @@ describe 'Association tracking capabilities' do
 
       travel_to(Time.utc(2026, 1, 3)) { place.reload.record_data_entries({ place_categories: categories(bakery) }, low) && place.save! }
 
-      expect(place.data_entries.with_source(high).sole).to have_attributes(expires_at: Time.utc(2026, 1, 3), expires_when: 'records')
+      expect(place.data_entries.with_source(high).sole).to have_attributes(expires_at: nil, expires_on_source: nil, expires_when: 'changes')
       expect(place.precedence_rules.sole).to have_attributes(expires_at: Time.utc(2026, 1, 3), expires_when: 'records')
-    end
-
-    it "expires a member's expiry on a member list that covers it, and on an edit only by naming it", capability: 'C201' do
-      travel_to(Time.utc(2026, 1, 1)) { place.record_data_entries({ place_categories: categories(bakery, florist) }, low) && place.save! }
-      travel_to(Time.utc(2026, 1, 2)) do
-        place.reload.record_data_entries({ place_categories: { include: categories(bakery) } }, high, mode: :edit, expires_on: low, expires_when: :records)
-        place.save!
-      end
-      expired = -> { place.reload.data_entries.membership_expiries(:place_categories).sole[:expires_at] }
-
-      travel_to(Time.utc(2026, 1, 3)) { place.reload.record_data_entries({ place_categories: { include: categories(florist) } }, low, mode: :edit) && place.save! }
-      expect(expired.call).to be_nil
-
-      travel_to(Time.utc(2026, 1, 4)) { place.reload.record_data_entries({ place_categories: categories(bakery, florist) }, low) && place.save! }
-      expect(expired.call).to eq(Time.utc(2026, 1, 4))
     end
 
     it "keeps :records in a pending item, and a pending value from the source counts only when made after the change", capability: 'C202' do
@@ -3410,20 +3381,6 @@ describe 'Association tracking capabilities' do
       travel_to(Time.utc(2026, 1, 4)) { place.reload.forge! }
 
       expect(Tenant.sole.data_entries.with_source(high).with_attribute(:unit).sole).to have_attributes(expires_when: 'records', expires_at: Time.utc(2026, 1, 3))
-    end
-
-    it "fires a :records exclusion of a removed member on an edit that brings the member back by its attributes", capability: 'C206' do
-      travel_to(Time.utc(2026, 1, 1)) { place.forge! { place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, low) } }
-      travel_to(Time.utc(2026, 1, 2)) do
-        place.reload.forge! { place.record_data_entries({ tenants: { exclude: [{ id: Tenant.sole.id }] } }, top, mode: :edit, expires_on: low, expires_when: :records) }
-      end
-      exclusion = -> { place.data_entries.membership_expiries(:tenants).find { |item| item[:source_id] == top.id } }
-
-      travel_to(Time.utc(2026, 1, 3)) { place.reload.record_data_entries({ tenants: { include: [{ name: 'Bay Books' }] } }, low, mode: :edit) && place.save! }
-      expect(exclusion.call[:expires_at]).to be_nil
-
-      travel_to(Time.utc(2026, 1, 4)) { place.reload.record_data_entries({ tenants: { include: [{ name: 'Corner Café' }] } }, low, mode: :edit) && place.save! }
-      expect(exclusion.call[:expires_at]).to eq(Time.utc(2026, 1, 4))
     end
 
     it 'keeps a trigger in a pending item only while its source exists', capability: 'C197' do
