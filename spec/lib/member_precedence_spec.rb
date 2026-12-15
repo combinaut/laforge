@@ -58,8 +58,9 @@ describe 'Precedence order for one member' do
       place.save!
 
       expect(member_rules.pluck(:member_key, :source_id, :precedence)).to eq([[%({"id":#{books.id}}), cadastre.id, 1]])
-      expect(place.reload.member_sources(:tenants, id: books.id)).to include(membership: nil, excluded_by: [cadastre])
-      expect(place.member_sources(:tenants, id: cafe.id)).to include(membership: business_directory)
+      expect(place.reload.member_sources(:tenants, id: books.id)).to include(membership: nil, decided_by: cadastre, decision: :exclude, excluded_by: [cadastre])
+      expect(place.member_sources(:tenants, id: cafe.id)).to include(membership: business_directory, decided_by: business_directory, decision: :include)
+      expect(place.member_sources(:tenants, id: Tenant.create!(name: 'Kiosk', occupiable: place).id)).to include(membership: nil, decided_by: nil, decision: nil)
     end
 
     it 'returns the order for the member with its level and expiry, and leaves it out of the other readers' do

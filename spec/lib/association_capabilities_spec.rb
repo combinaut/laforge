@@ -942,7 +942,7 @@ describe 'Association tracking capabilities' do
 
       expect(corner_cafe.data_source_keys).to contain_exactly('low')
       expect(corner_cafe.data_source?(top)).to be(false)
-      expect(place.reload.member_sources(:tenants, id: corner_cafe.id)).to eq(membership: top, listed_by: [top, low], excluded_by: [], attributes: { 'external_id' => low, 'name' => low })
+      expect(place.reload.member_sources(:tenants, id: corner_cafe.id)).to eq(membership: top, decided_by: top, decision: :include, listed_by: [top, low], excluded_by: [], attributes: { 'external_id' => low, 'name' => low })
 
       # As an orphan check for low sees it, no other source has entries on the tenant, but top still lists it
       corner_cafe.withdraw_source(low)
@@ -956,6 +956,7 @@ describe 'Association tracking capabilities' do
       expect(place.forge_diff['tenants']).to include(removed: [])
       place.forge!
       expect(place.reload.tenants.pluck(:name)).to contain_exactly('Added By Hand', 'Corner Café', 'Harbor Books')
+      expect(place.member_sources(:tenants, id: added_by_hand.id)).to include(membership: nil, decided_by: nil, decision: nil) # as the forge left it alone
 
       place.record_data_entries({ tenants: [tenant('T-1', name: 'Corner Café')] }, low)
       expect(place.forge_diff['tenants']).to include(removed: [{ 'id' => Tenant.find_by!(external_id: 'T-2').id }])

@@ -486,10 +486,14 @@ module LaForge
       record&.laforge&.reset_resolver_unless_held # a loaded member's selector value may have changed since it last ranked
 
       lists = lists_for(key)
-      deciding = lists.find { |_, list| list.decision(config, key) }
+      deciding = lists.find { |_, list| list.decision(config, key) } if named_keys.include?(key) # as `resolution` counts a decision
+
+      decision = deciding && deciding[1].decision(config, key)
 
       {
-        membership: (deciding[0].source if deciding && deciding[1].decision(config, key) == :include),
+        membership: (deciding[0].source if decision == :include),
+        decided_by: deciding&.first&.source,
+        decision: decision,
         listed_by: lists.select { |_, list| list.decision(config, key) == :include }.map { |entry, _| entry.source },
         excluded_by: lists.select { |_, list| list.partial? && list.decision(config, key) == :exclude }.map { |entry, _| entry.source },
         attributes: record ? record.laforge.resolve_entries(candidates).transform_values { |deciding, _| deciding.source } : {}
@@ -696,6 +700,7 @@ module LaForge
       known = tombstones
       return if known.empty?
 
+      @named_keys = nil # the renamed lists name other keys
       @member_lists = member_lists.map do |entry, list|
         next [entry, list] if entry.marked_for_destruction?
 
@@ -1087,14 +1092,13 @@ module LaForge
     def resolution
       @resolution ||= begin
         decision = ->(key) { lists_for(key).lazy.filter_map { |_, list| list.decision(config, key) }.first }
-        named = member_lists.flat_map { |_, list| list.listed_keys(config) }.map { |member| config.key_of(member) }.to_set
 
         candidates = member_lists.flat_map { |_, list| list.include }.uniq { |member| config.key_of(member) }
         included = config.drop_dangling(candidates.select { |member| decision.(config.key_of(member)) == :include })
         included_keys = included.map { |member| config.key_of(member) }
 
         undecided = existing.keys.reject do |key|
-          included_keys.include?(key) || (named.include?(key) && (decision.(key) || member_lists.any? { |_, list| list.withdrew?(config, key) }))
+          included_keys.include?(key) || (named_keys.include?(key) && (decision.(key) || member_lists.any? { |_, list| list.withdrew?(config, key) }))
         end
 
         [included, undecided]
@@ -1148,6 +1152,12 @@ module LaForge
     # Returns the association's entries in precedence order, each paired with its member list, as read when first called
     def member_lists
       @member_lists ||= owner.laforge.association_member_lists(config)
+    end
+
+    # Returns the keys of the members the member lists a forge reads name, as `AssociationConfig#key_of` returns them. A
+    # complete list decides only the members some member list names.
+    def named_keys
+      @named_keys ||= member_lists.flat_map { |_, list| list.listed_keys(config) }.map { |member| config.key_of(member) }.to_set
     end
 
     # Returns every copy of the tombstones `tombstones` returns, one for each member list that holds it

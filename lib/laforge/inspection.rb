@@ -22,8 +22,10 @@ module LaForge
       self.class.source_values(name, records: [record])[record.id] || {}
     end
 
-    # Returns { membership: source, listed_by: [sources], excluded_by: [sources], attributes: { attribute => source } }
-    # for one member
+    # Returns { membership: source, decided_by: source, decision:, listed_by: [sources], excluded_by: [sources],
+    # attributes: { attribute => source } } for one member. `decided_by` is the source whose member list decides its
+    # membership, and `decision` whether that list includes it (:include) or excludes it (:exclude). Both are nil when no
+    # member list that counts names the member, as a forge leaves such a member as it is, even under a complete list.
     def member_sources(name, **member)
       reset_resolver_unless_held # selects the ruleset and reads the rules again, unless an enclosing forge holds them
       TrackedAssociation.new(record, self.class.association(name)).member_sources(member.stringify_keys)

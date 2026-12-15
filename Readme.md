@@ -1360,11 +1360,13 @@ The withdrawn keys exist because LaForge leaves alone rows that no member list h
     Place.source_values(:tenants, records: places)                  # the same for many records, in a constant number of queries
     place.new_member(:tenants, 'draft-1') # => the tenant a forge of this place built for the new member with the token 'draft-1', or nil
     place.member_sources(:tenants, id: 7)
-    # => { membership: map_editor, listed_by: [map_editor, business_directory], excluded_by: [],
+    # => { membership: map_editor, decided_by: map_editor, decision: :include, listed_by: [map_editor, business_directory], excluded_by: [],
     #      attributes: { 'name' => business_directory } }
     place.unlisted_members(:tenants)     # => the saved tenants no member list that counts includes
     place.forge_diff['tenants']          # => { added: [...], removed: [...], changed: [...] }, and skipped: when any would be; a new member is added as its attributes
   ```
+
+`decided_by` names the source whose member list decides the member's membership, ranked as a forge ranks it, an order for that member included, and `decision` says whether that list includes it, `:include`, or excludes it, `:exclude`. Both are nil when no member list that counts names the member, included or excluded, so an exclusion that decides is told apart from a member nothing decides. A complete list alone doesn't decide a member it doesn't name, as a forge leaves such a member as it is. `excluded_by` names every partial list excluding the member, whatever its rank.
 
 A member's own `data_source_keys` and `data_source?` count only the sources with entries on the member. A source that lists the member without saying anything about it, such as a map editor including it by its member key, is not among them; `member_sources` on the owner names it. So an orphan check that asks whether another source still claims a member should check both.
 
