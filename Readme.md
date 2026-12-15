@@ -858,6 +858,22 @@ The payload carries the entry's expiry, so recording the same value again with a
 
 Writes that skip callbacks publish nothing. These are `LaForge.merge` moving entries between records, and rows removed by database cascades, such as when a source is deleted.
 
+Each precedence rule created, changed in its precedence or expiry, or destroyed publishes `LaForge::PrecedenceRule::CHANGED` (`'precedence_rule_changed.laforge'`) the same way, once the write commits. An expiry on a source that fires publishes its `expires_at`, so an application can end a related rule at the same time, such as the owner's order for one member when the member's own order expires.
+
+  ```ruby
+    ActiveSupport::Notifications.subscribe(LaForge::PrecedenceRule::CHANGED) do |*, payload|
+      payload # => { rule:, record_type:, record_id:, attribute_name:, member_key:, source_id:, ruleset:, level:, precedence_was:, precedence:, destroyed:, expires_at:, expires_on_source_id:, expires_when: }
+      next unless payload[:record_type] == 'Tenant' && payload[:expires_at] && !payload[:destroyed]
+
+      tenant = Tenant.find(payload[:record_id])
+      place = tenant.occupiable
+      place.update_precedence_order([cadastre], attribute: :tenants, member: tenant, expires_at: payload[:expires_at])
+      place.save!
+    end
+  ```
+
+`member_key` is the member's key hash for an order on one member, and nil otherwise. `ruleset` is nil for the base rules, and `level` is one of `LaForge::PrecedenceRule::LEVELS`. Rules written without callbacks publish nothing: those `LaForge.merge` moves, those `LaForge.fork_ruleset` copies and `LaForge.reset_ruleset` deletes, and those deleted with their record or source. Renaming an order for one member, when its member gets a tombstone or a new id, publishes nothing either.
+
 ### Counting across records
 
 Counts across many records, such as how many places have an order of their own for the name, counting their orders for every attribute, are queries on LaForge's tables, such as `LaForge::PrecedenceRule.for_records(Place).where(attribute_name: ['name', LaForge::PrecedenceRule::ANY_ATTRIBUTE]).distinct.count(:record_id)` or `LaForge::DataEntry.with_source(map_editor).with_attribute(:name).where(record_type: 'Place').count`. The default index on `laforge_data_entries` starts with the record, so for counts by attribute and source on a large table, add one.
@@ -1222,14 +1238,14 @@ To rank the sources differently for one member, such as when an editor confirms 
 
 `member:` takes a saved member, its key hash, such as `{ id: 7 }` or `{ category_id: 3 }`, or a tombstone. A member with no id yet raises, so save it first, as the `forge!` that creates it does. So does a saved member of another owner, since the order would rank nothing. The order is one of the owner's own rules, saved with the owner, and applies whatever its ruleset. `skip_record_levels` skips it with the owner's other rules for the association. A has_many takes it; a has_one is ranked as a whole.
 
-It expires at a time only, with `expires_at:`, since membership expires only at a time. `expires_on:` and `expires_when:` raise.
+It expires at a time only, with `expires_at:`, since membership expires only at a time. `expires_on:` and `expires_when:` raise. To end it together with another rule, such as the member's own order for an attribute that expires on a source, subscribe to `LaForge::PrecedenceRule::CHANGED` and give one rule the `expires_at` the other gets (see [Following changes](#following-changes)).
 
 The order stays with the member's key:
 
 - **A member removed by an exclusion** keeps it, named by the tombstone's key as the member lists name the member, so the exclusion keeps its rank when a source lists the member again. When a forge builds the member again for that tombstone, the order names its new id.
 - **A member keyed by primary key that no member list names once it's gone**, whether a forge removed it or the application destroyed it, loses it, so a new row that takes its id isn't ranked by it. A forge's removal drops it at the owner's save, so a later forge before the save that keeps the member keeps the order too.
 - **A member keyed by its columns** keeps it when its row goes, as its key still names the same member.
-- **The owner's destroy** deletes it with the owner's other rules.
+- **The owner's destroy** deletes it with the owner's other rules, publishing nothing.
 
 ### Keys
 

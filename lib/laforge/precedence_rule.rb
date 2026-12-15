@@ -54,6 +54,15 @@ module LaForge
     # MEMBER_KEY_LENGTH bounds a member key's JSON for the same index, which takes `member_key` too
     MEMBER_KEY_LENGTH = 150
 
+    # CHANGED is the `ActiveSupport::Notifications` event published when a rule is created, its precedence or expiry
+    # changes, or it is destroyed, so an application can act on a rule change, such as giving a related rule the same
+    # expiry (see `publish_change`). It is published once the transaction commits, and not at all if it rolls back. An
+    # expiry on a source that fires sets `expires_at`, which is published when the rule is saved, and a rule expiring at
+    # its time publishes nothing. Writes that skip callbacks publish nothing: the rules `LaForge.merge` moves to the
+    # survivor, `LaForge.fork_ruleset`, `LaForge.reset_ruleset`, and rules deleted with their record or source. A rule
+    # `LaForge.merge` destroys because it conflicts publishes as any destroyed rule does.
+    CHANGED = 'precedence_rule_changed.laforge'.freeze
+
     belongs_to :source, class_name: 'LaForge::DataSource'
 
     # `global` and `for_model` return base rules only. Chain `in_ruleset` to return a ruleset's, as in
@@ -78,6 +87,13 @@ module LaForge
     after_save { PrecedenceCache.clear if (saved_changes.keys - %w[member_key updated_at]).any? }
     after_destroy { PrecedenceCache.clear }
     after_rollback { PrecedenceCache.clear }
+
+    after_save do
+      if previously_new_record? || saved_change_to_precedence? || Expiring::COLUMNS.any? { |column| saved_change_to_attribute?(column) }
+        PrecedenceRule.publish_change(self, precedence_was: precedence_before_last_save, precedence: precedence)
+      end
+    end
+    after_destroy { PrecedenceRule.publish_change(self, precedence_was: precedence, precedence: nil, destroyed: true) }
 
     attribute :record_type, default: ANY_TYPE
     attribute :record_id, default: ANY_ID
@@ -108,6 +124,24 @@ module LaForge
       return false if ruleset == BASE
 
       PrecedenceCache.fetch([:ruleset, ruleset]) { where(ruleset: ruleset).exists? }
+    end
+
+    # Publishes CHANGED for the rule once the current transaction commits. The payload is taken now. It holds:
+    # - rule: the PrecedenceRule
+    # - record_type, record_id, attribute_name, source_id: the rule's, with `ANY_TYPE`, `ANY_ID` and `ANY_ATTRIBUTE` for
+    #   "any"
+    # - member_key: the member's key hash for a rule on one member, such as `{ 'id' => 7 }`, and nil otherwise
+    # - ruleset: the ruleset's name, or nil for the base rules
+    # - level: one of `LEVELS` (see `level`)
+    # - precedence_was, precedence: its precedence before and after the write, nil where there was none
+    # - destroyed: whether the write destroyed it
+    # - expires_at, expires_on_source_id, expires_when: its expiry after the write
+    def self.publish_change(rule, precedence_was:, precedence:, destroyed: false)
+      payload = { rule: rule, record_type: rule.record_type, record_id: rule.record_id, attribute_name: rule.attribute_name, member_key: rule.member_key_hash,
+                  source_id: rule.source_id, ruleset: (rule.ruleset unless rule.ruleset == BASE), level: rule.level,
+                  precedence_was: precedence_was, precedence: precedence, destroyed: destroyed,
+                  expires_at: rule.expires_at, expires_on_source_id: rule.expires_on_source_id, expires_when: rule.expires_when }
+      ::ActiveRecord::Base.current_transaction.after_commit { ActiveSupport::Notifications.instrument(CHANGED, payload) }
     end
 
     def global?
@@ -198,6 +232,15 @@ module LaForge
 
         record.precedence_rules.find { |rule| rule.counts? && rule.attribute_name == attribute_name && rule.member_key == member_key && rule.source_id == source_id }&.precedence
       end
+    end
+
+    # Returns the level the rule is at, one of `LEVELS`
+    def level
+      return :global if global?
+      return attribute_name == ANY_ATTRIBUTE ? :model : :model_attribute if record_id == ANY_ID
+      return :member if member_key != ANY_MEMBER
+
+      attribute_name == ANY_ATTRIBUTE ? :record : :record_attribute
     end
 
     # Returns the member's key hash for a rule on one member, and nil for any other rule

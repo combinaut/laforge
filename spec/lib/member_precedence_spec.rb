@@ -26,6 +26,15 @@ describe 'Precedence order for one member' do
 
   def member_rules = LaForge::PrecedenceRule.where(record_type: 'Place', record_id: place.id).where.not(member_key: '')
 
+  def with_events
+    events = []
+    subscription = ActiveSupport::Notifications.subscribe(LaForge::PrecedenceRule::CHANGED) { |*, payload| events << payload.except(:rule) }
+    yield
+    events
+  ensure
+    ActiveSupport::Notifications.unsubscribe(subscription)
+  end
+
   describe 'deciding membership' do
     before { excluded_by_cadastre(cafe, books) } # the business directory outranks the cadastre, so both stay
 
@@ -295,9 +304,10 @@ describe 'Precedence order for one member' do
     it 'destroys the order of a member no member list names once it is gone, so a row that takes its id is not ranked by it' do
       place.update_precedence_order([map_editor], attribute: :tenants, member: cafe)
       place.save!
-      cafe.destroy!
+      events = with_events { cafe.destroy! }
 
       expect(member_rules).to be_empty
+      expect(events).to contain_exactly(include(member_key: { 'id' => cafe.id }, destroyed: true))
     end
 
     it 'destroys the order of a member a forge removes when no member list names it after' do
@@ -353,12 +363,89 @@ describe 'Precedence order for one member' do
       expect(member_rules.sole).to have_attributes(member_key_hash: { 'id' => books.id }, expires_at: expires_at)
     end
 
-    it 'goes with the owner' do
+    it 'goes with the owner, publishing nothing' do
       place.update_precedence_order([cadastre], attribute: :tenants, member: books)
       place.save!
-      place.destroy!
+      events = with_events { place.destroy! }
 
       expect(member_rules).to be_empty
+      expect(events).to be_empty
+    end
+  end
+
+  describe LaForge::PrecedenceRule::CHANGED do
+    it 'is published when a rule on one member is created, changes its precedence or expiry, and is destroyed' do
+      expires_at = 1.week.from_now.round(6)
+      events = with_events do
+        place.update_precedence_order([cadastre], attribute: :tenants, member: books, expires_at: expires_at)
+        place.save!
+        place.update_precedence_order([cadastre], attribute: :tenants, member: books, expires_at: expires_at)
+        place.save! # unchanged, so nothing
+        place.update_precedence_order([cadastre], attribute: :tenants, member: books)
+        place.save!
+        place.update_precedence_order(nil, attribute: :tenants, member: books)
+        place.save!
+      end
+
+      common = { record_type: 'Place', record_id: place.id, attribute_name: 'tenants', member_key: { 'id' => books.id }, source_id: cadastre.id, ruleset: nil, level: :member,
+                 expires_on_source_id: nil, expires_when: 'changes' }
+      expect(events).to eq([common.merge(precedence_was: nil, precedence: 1, destroyed: false, expires_at: expires_at),
+                            common.merge(precedence_was: 1, precedence: 1, destroyed: false, expires_at: nil),
+                            common.merge(precedence_was: 1, precedence: nil, destroyed: true, expires_at: nil)])
+    end
+
+    it 'is published for an expiry on a source that fires, so an application can give a related rule the same expires_at' do
+      place.record_data_entries({ name: 'Harbor Building' }, cadastre)
+      place.update_attribute_source_precedence(:name, map_editor, 5, expires_on: cadastre)
+      events = with_events do
+        place.record_data_entries({ name: 'Harbour Building' }, cadastre)
+        place.save!
+      end
+
+      fired = events.sole
+      expect(fired).to include(attribute_name: 'name', member_key: nil, level: :record_attribute, source_id: map_editor.id, expires_on_source_id: cadastre.id)
+      expect(fired[:expires_at]).to be_present
+
+      place.update_precedence_order([map_editor], attribute: :tenants, member: books, expires_at: fired[:expires_at])
+      place.save!
+      expect(member_rules.sole.expires_at).to eq(fired[:expires_at])
+    end
+
+    it "runs the README's subscriber, which gives the owner's order for the member the expiry the member's own order gets" do
+      subscription = ActiveSupport::Notifications.subscribe(LaForge::PrecedenceRule::CHANGED) do |*, payload|
+        next unless payload[:record_type] == 'Tenant' && payload[:expires_at] && !payload[:destroyed]
+
+        tenant = Tenant.find(payload[:record_id])
+        place = tenant.occupiable
+        place.update_precedence_order([cadastre], attribute: :tenants, member: tenant, expires_at: payload[:expires_at])
+        place.save!
+      end
+      books.record_data_entries({ name: 'Harbor Books' }, cadastre)
+      books.update_attribute_source_precedence(:name, map_editor, 5, expires_on: cadastre)
+      expect(member_rules).to be_empty
+
+      books.record_data_entries({ name: 'Harbour Books' }, cadastre) # differs, so the map editor's precedence expires
+      books.save!
+
+      expires_at = books.reload.precedence_rules.sole.expires_at
+      expect(expires_at).to be_present
+      expect(member_rules.pluck(:member_key, :source_id, :expires_at)).to eq([[%({"id":#{books.id}}), cadastre.id, expires_at]])
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscription)
+    end
+
+    it 'names the level and ruleset of model-wide and global rules, and is not published when the transaction rolls back' do
+      events = with_events do
+        Place.update_precedence_order([cadastre], attribute: :name, ruleset: 'north')
+        ActiveRecord::Base.transaction do
+          place.update_precedence_order([cadastre], attribute: :tenants, member: books)
+          place.save!
+          raise ActiveRecord::Rollback
+        end
+      end
+
+      expect(events).to include(include(record_type: 'Place', record_id: 0, attribute_name: 'name', member_key: nil, level: :model_attribute, ruleset: 'north', source_id: cadastre.id))
+      expect(events.map { |event| event[:level] }).not_to include(:member)
     end
   end
 end

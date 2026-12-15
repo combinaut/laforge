@@ -244,7 +244,8 @@ module LaForge
                              'A has_one is ranked as a whole with attribute: alone'
       end
       unless expires_on.nil? && expires_when.nil?
-        raise ArgumentError, "#{where}: membership expires only at a time, so an order for one member takes expires_at: alone. Leave out expires_on: and expires_when:"
+        raise ArgumentError, "#{where}: membership expires only at a time, so an order for one member takes expires_at: alone. Leave out expires_on: and expires_when:, " \
+                             "and to end it with another rule, subscribe to LaForge::PrecedenceRule::CHANGED and set the same expires_at: on it"
       end
       if (member.is_a?(::ActiveRecord::Base) && member.new_record?) || (member.is_a?(Hash) && config.primary_keyed? && !config.tombstone?(member.stringify_keys) && member.stringify_keys[config.klass.primary_key].nil?)
         raise ArgumentError, "#{where}: the #{config.klass.name} has no #{config.klass.primary_key} yet, so no order can name it. Save it first, " \
