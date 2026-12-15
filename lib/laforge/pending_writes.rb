@@ -4,6 +4,7 @@ module LaForge
   # - removing the members they no longer include, per the association's dependent option
   # - destroying the entries they withdrew from the record's members
   # - naming the members they created by their new ids in the member lists
+  # - destroying the record's precedence orders for members they removed that no member list names any more
   # A member a forge removes stays in the pending writes until the save, so a later forge can include it again.
   class PendingWrites
     def initialize(record)
@@ -13,6 +14,7 @@ module LaForge
       @withdrawn_entries = []
       @created_members = {}
       @recognized_members = {}
+      @forgotten_rules = {}.compare_by_identity
     end
 
     # Adds the removal of a collection member a forge no longer includes, as assigning the collection without it would,
@@ -49,8 +51,16 @@ module LaForge
       marked = @marked_members.reject! { |marked_member| marked_member.equal?(member) } # nil when nothing was removed
       LaForge::ActiveRecord.set_marked_for_destruction(member, false) if marked
       replaced = @replaced_members.reject! { |_, replaced_member| replaced_member.equal?(member) }
+      @forgotten_rules.delete(member)
       member.laforge.removed_by_forge.delete(config)
       !(marked || replaced).nil?
+    end
+
+    # Adds the destruction of `rules`, the record's precedence orders for `member`, a member a forge removes, once the
+    # record is saved. A later forge that includes the member again cancels it with the removal, so until the save the
+    # orders still rank the member.
+    def forget_rules(member, rules)
+      rules.any? ? @forgotten_rules[member] = rules : @forgotten_rules.delete(member)
     end
 
     # Adds the destruction of an entry a forge withdrew from one of the record's members once the record is saved
@@ -85,11 +95,13 @@ module LaForge
     # - names the members forges created by their new ids in the member lists
     # - deletes the entries they withdrew from members, publishing `DataEntry::CHANGED` for each
     # - removes the members they replaced or dropped, per the association's dependent option, skipping any never saved
+    # - destroys the record's precedence orders for the members they removed (see `forget_rules`)
     def write!
       name_created_members
       delete_withdrawn_entries
       @marked_members = []
       remove_replaced_members
+      destroy_forgotten_rules
     end
 
     private
@@ -105,6 +117,11 @@ module LaForge
         DataEntry.where(id: @withdrawn_entries.map(&:id)).delete_all
       end
       @withdrawn_entries = []
+    end
+
+    def destroy_forgotten_rules
+      @forgotten_rules.each_value { |rules| rules.each { |rule| @record.precedence_rules.destroy(rule) unless rule.destroyed? } }
+      @forgotten_rules = {}.compare_by_identity
     end
 
     def remove_replaced_members

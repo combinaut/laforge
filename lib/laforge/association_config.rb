@@ -170,6 +170,13 @@ module LaForge
       key.map { |column| record[column] }
     end
 
+    # Returns `values`, a member's key as `key_of` or `record_key` returns it, as a precedence rule on that member
+    # stores it in `member_key`, which is its key hash as JSON, such as `{"id":7}` or `{"tombstone":"9f2c4e1a7b3d5f60"}`
+    def rule_key(values)
+      hash = [NEW_MEMBER, TOMBSTONE].include?(values.first) ? { values.first => values.last } : key.zip(values).to_h # as `describe_key` tells them apart
+      hash.to_json
+    end
+
     # Whether members are keyed by their primary key, so a member named without one is new
     def primary_keyed?
       key == [klass.primary_key]

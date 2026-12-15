@@ -1355,7 +1355,7 @@ describe 'Usage' do
 
       result = LaForge.merge(record, duplicate)
 
-      expect(result[:precedence_rules_conflicting]).to eq([{ attribute: LaForge::PrecedenceRule::ANY_ATTRIBUTE, source: cadastre, kept: :duplicate }])
+      expect(result[:precedence_rules_conflicting]).to eq([{ attribute: LaForge::PrecedenceRule::ANY_ATTRIBUTE, member_key: nil, source: cadastre, kept: :duplicate }])
       expect(record.reload.source_precedences).to eq('' => { cadastre => 2 })
     end
 

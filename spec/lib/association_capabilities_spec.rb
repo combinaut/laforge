@@ -1966,7 +1966,7 @@ describe 'Association tracking capabilities' do
 
       result = LaForge.merge(place, duplicate)
 
-      expect(result).to include(precedence_rules_moved: 1, precedence_rules_conflicting: [{ attribute: 'name', source: low, kept: :duplicate }])
+      expect(result).to include(precedence_rules_moved: 1, precedence_rules_conflicting: [{ attribute: 'name', member_key: nil, source: low, kept: :duplicate }])
       expect(place.source_precedences['name']).to eq(low => 50, high => 5)
     end
 

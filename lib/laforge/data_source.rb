@@ -41,9 +41,10 @@ module LaForge
     # most specific rule ranking it (see `PrecedenceRule::LEVELS`), which is below a rule of the record's own where
     # `LaForge.skip_record_levels?` skips it, its precedence is that rule's, and its ruleset is `resolver.ruleset_at`
     # the level. Sources that rank equally come in id order. A source with no rule at any level,
-    # such as one without a global precedence, comes last with a nil level and precedence.
-    def self.precedence_order(attribute, resolver:, record: nil, include_inactive: false)
-      ranked = sources_to_rank(include_inactive).map { |source| [source, resolver.rank(record, attribute.to_s, source.id)] }.sort_by { |source, rank| rank.map(&:-@) + [source.id] }
+    # such as one without a global precedence, comes last with a nil level and precedence. `member_key` ranks for one
+    # member of a tracked association (see `PrecedenceRule::Resolver#rank`).
+    def self.precedence_order(attribute, resolver:, record: nil, include_inactive: false, member_key: PrecedenceRule::ANY_MEMBER)
+      ranked = sources_to_rank(include_inactive).map { |source| [source, resolver.rank(record, attribute.to_s, source.id, member_key: member_key)] }.sort_by { |source, rank| rank.map(&:-@) + [source.id] }
       ranked.map do |source, rank|
         index = rank.index { |precedence| precedence != -Float::INFINITY }
         level = index && PrecedenceRule::LEVELS[index]

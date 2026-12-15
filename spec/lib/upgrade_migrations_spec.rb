@@ -1,7 +1,7 @@
 require 'spec_helper'
 
-# The upgrades the README documents, from 0.0.1.alpha to 1.0 and then from 1.1, run in their order on the 0.0.1.alpha schema
-# and back again.
+# The upgrades the README documents, from 0.0.1.alpha to 1.0 and then from 1.1 and 1.3, run in their order on the
+# 0.0.1.alpha schema and back again.
 # It replaces LaForge's tables, so it puts them back as laforge:install creates them when it is done.
 describe 'The upgrade migrations' do
   self.use_transactional_tests = false # MySQL commits a schema change at once
@@ -15,7 +15,8 @@ describe 'The upgrade migrations' do
       'expiry_migration' => 'AddExpiryToLaforgeDataEntriesAndPrecedenceRules',
       'rulesets_migration' => 'AddRulesetToLaforgePrecedenceRules',
       'expires_when_migration' => 'AddExpiresWhenToLaforgeDataEntriesAndPrecedenceRules',
-      'source_key_migration' => 'RenameNameToKeyOnLaforgeDataSources'
+      'source_key_migration' => 'RenameNameToKeyOnLaforgeDataSources',
+      'member_precedence_migration' => 'AddMemberKeyToLaforgePrecedenceRules'
     }
   end
 
