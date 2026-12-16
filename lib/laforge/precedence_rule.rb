@@ -22,7 +22,7 @@ module LaForge
   # Sources rank by level first. A source with a rule at a more specific level outranks every source whose most specific
   # rule is less specific, precedences are compared only within a level, and global precedence breaks a tie. A
   # precedence order is the order of sources at one level, highest first, as `update_precedence_order` sets it. The
-  # sources it lists rank above the rest, which keep the order of the next level down.
+  # sources it lists rank above the rest, which keep the order of the next less specific level.
   #
   # Model-wide and global rules are base rules or belong to a ruleset (see `lib/laforge/rulesets.rb`), and a record's
   # own rules are stored as base rules but apply whatever its ruleset. `ruleset` holds the ruleset's name, or `BASE`.

@@ -38,10 +38,10 @@ module LaForge
     # record's rules at that level alone, so nil or [] removes the order at that level and leaves the other. Saved with
     # the record. Raises for a blank `attribute:`, which names none, for an attribute in a group, whose precedence is set
     # on the group, and for a `ruleset:`, since a record's own rules apply whatever its ruleset.
-    # `expires_at:`, `expires_on:` and `expires_when:` expire the order (see Expiring), after which the next level's
-    # order applies. Setting it again replaces the expiry, leaving them out clears it, and passing any with no sources
-    # raises. With `expires_when: :matches`, each source's rule expires on its own, and raises as `assert_can_match!`
-    # does, so the order for every attribute raises for it.
+    # `expires_at:`, `expires_on:` and `expires_when:` expire the order (see Expiring), after which the order at the
+    # next less specific level applies. Setting it again replaces the expiry, leaving them out clears it, and passing
+    # any with no sources raises. With `expires_when: :matches`, each source's rule expires on its own, and raises as
+    # `assert_can_match!` does, so the order for every attribute raises for it.
     #
     # With `member:`, a saved member or its key hash, sets the order for that member of the tracked association
     # `attribute:`, which ranks the member lists deciding its membership above the record's order for the association,
@@ -66,12 +66,12 @@ module LaForge
     # `attribute` is nil, as [{ source:, level:, precedence:, ruleset: }]. An attribute in a group ranks as its group.
     # The level is that of the most specific rule ranking the source, :record_attribute, :record, :model_attribute,
     # :model or :global, or nil when it has none, and the precedence is that rule's, or nil with a nil level. Where the
-    # record's own rules are skipped for the attribute (see `LaForge.skip_record_levels`), a source is listed at its
-    # next level. With a nil `attribute`, the levels are :record, :model and :global, and nothing is skipped. The
-    # ruleset is the one ranked by, nil for the base rules, at the :record_attribute and :record levels, or with a nil
-    # level. Raises for a blank `attribute:`, which names none. With `include_inactive: true`, also returns the inactive
-    # sources, each where it would rank if active. Forging leaves them out either way, and `source.active` tells them
-    # apart.
+    # record's own rules are skipped for the attribute (see `LaForge.skip_record_levels`), a source is listed at the
+    # most specific of the other levels it has a rule at. With a nil `attribute`, the levels are :record, :model and
+    # :global, and nothing is skipped. The ruleset is the one ranked by, nil for the base rules, at the
+    # :record_attribute and :record levels, or with a nil level. Raises for a blank `attribute:`, which names none. With
+    # `include_inactive: true`, also returns the inactive sources, each where it would rank if active. Forging leaves
+    # them out either way, and `source.active` tells them apart.
     #
     # With `member:`, as `update_precedence_order` takes it, returns the order deciding that member's membership in the
     # tracked association `attribute:`, whose most specific level is :member, and gives each source the `expires_at:` of

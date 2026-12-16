@@ -1209,14 +1209,14 @@ describe 'Usage' do
       end
     end
 
-    %i[record_attribute record model_attribute model global].combination(2).each do |specific, wider|
-      it "ranks a source with a rule at the #{specific} level above one whose most specific rule is at the #{wider} level, whatever the numbers" do
+    %i[record_attribute record model_attribute model global].combination(2).each do |specific, less_specific|
+      it "ranks a source with a rule at the #{specific} level above one whose most specific rule is at the #{less_specific} level, whatever the numbers" do
         rule_at(specific, cadastre, 1)
-        rule_at(wider, map_editor, 100)
+        rule_at(less_specific, map_editor, 100)
         record.reload.forge!
 
         expect(record.reload.name).to eq('From Cadastre')
-        expect(ranked(record.precedence_order(attribute: :name)).first(2)).to eq([[cadastre, specific, 1], [map_editor, wider, wider == :global ? 33 : 100]])
+        expect(ranked(record.precedence_order(attribute: :name)).first(2)).to eq([[cadastre, specific, 1], [map_editor, less_specific, less_specific == :global ? 33 : 100]])
       end
     end
 
@@ -1425,7 +1425,7 @@ describe 'Usage' do
     context 'expiring' do
       include ActiveSupport::Testing::TimeHelpers
 
-      it "falls back to the next level once the record's order for every attribute expires at a time" do
+      it "falls back to the next less specific level once the record's order for every attribute expires at a time" do
         record.update_precedence_order([cadastre], expires_at: 1.week.from_now)
         record.forge!
         expect(record.reload.name).to eq('From Cadastre')
@@ -1980,7 +1980,7 @@ describe 'Usage' do
       expect(record.reload.name).to eq('From Business Directory')
     end
 
-    it "expires a record's precedence order, so the next level's order applies again" do
+    it "expires a record's precedence order, so the order at the next less specific level applies again" do
       record.update_precedence_order([cadastre], attribute: :name, expires_at: 1.week.from_now)
       record.update_precedence_order([cadastre], attribute: :count, expires_on: business_directory)
       record.forge!
