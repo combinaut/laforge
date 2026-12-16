@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.4.0](https://github.com/combinaut/laforge/compare/v1.3.0...v1.4.0) (2026-12-16)
+
+
+### Features
+
+* a precedence order for one member of a tracked association, and `PrecedenceRule::CHANGED` ([6a8e819](https://github.com/combinaut/laforge/commit/6a8e81935da23037d82a9c6d11c88dc973c50750))
+* add a precedence order for one member of a tracked association ([2f2bec3](https://github.com/combinaut/laforge/commit/2f2bec364089352d7b5f0af43621edbefff18129))
+* name the member list that decides a member in `member_sources` ([17d341c](https://github.com/combinaut/laforge/commit/17d341ce85e187775370c6b349d8e6155110e01e))
+* publish `LaForge::PrecedenceRule::CHANGED` when a precedence rule is created, changed or destroyed ([8dabfaa](https://github.com/combinaut/laforge/commit/8dabfaaae96bde5f26eca36870aaeae71cf08a98))
+
 ## [1.3.0](https://github.com/combinaut/laforge/compare/v1.2.0...v1.3.0) (2026-12-11)
 
 
