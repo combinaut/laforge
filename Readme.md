@@ -226,7 +226,7 @@ Each of LaForge's methods on a model and its records is also reachable through `
 
 ### Precedence
 
-A source's precedence ranks its values everywhere, unless a more specific rule applies. Rules are kept in the `laforge_precedence_rules` table at five levels, from the most specific to the least, and a sixth, `:member`, ranks the sources deciding one member of a tracked association (see [When one member needs its own order](#when-one-member-needs-its-own-order)). Set the sources' order at a level, and LaForge chooses the numbers.
+A source's precedence ranks its values everywhere, unless a more specific rule applies, as with selector specificity in CSS. Rules are kept in the `laforge_precedence_rules` table at five levels, from the most specific to the least, and a sixth, `:member`, more specific still, ranks the sources deciding one member of a tracked association (see [When one member needs its own order](#when-one-member-needs-its-own-order)). Set the sources' order at a level, and LaForge chooses the numbers.
 
 | Level | Applies to | Set with |
 |---|---|---|
@@ -236,7 +236,7 @@ A source's precedence ranks its values everywhere, unless a more specific rule a
 | `:model` | Every attribute of every record of a model | `MyModel.update_precedence_order([source2, source1])` |
 | `:global` | Everything (the sources' global order) | `LaForge.update_precedence_order([source2, source1])` |
 
-Each call replaces the order at its level. Leaving out `attribute:` sets the order for every attribute, and a blank `attribute:` raises, since it names none. Sources it doesn't list rank below the listed ones, in the order of the next level down, and `nil` or `[]` removes the order at that level only, so the next level decides again. Removing a record's order for every attribute leaves its orders for single attributes, and the other way around, as with a model's. A record's orders are saved with the record, and also take `expires_at:`, `expires_on:` and `expires_when:` (see [Expiring a change](#expiring-a-change)). The others are saved at once, and the global order renumbers every source.
+Each call replaces the order at its level. Leaving out `attribute:` sets the order for every attribute, and a blank `attribute:` raises, since it names none. Sources it doesn't list rank below the listed ones, in the order of the next less specific level, and `nil` or `[]` removes the order at that level only, so the next less specific level decides again. Removing a record's order for every attribute leaves its orders for single attributes, and the other way around, as with a model's. A record's orders are saved with the record, and also take `expires_at:`, `expires_on:` and `expires_when:` (see [Expiring a change](#expiring-a-change)). The others are saved at once, and the global order renumbers every source.
 
   ```ruby
     foo.update_precedence_order([source2], attribute: :height)    # this record's height
@@ -247,7 +247,7 @@ Each call replaces the order at its level. Leaving out `attribute:` sets the ord
     LaForge.update_precedence_order([source2, source1])           # the global order
   ```
 
-Sources rank by level first. A source with a rule at a more specific level outranks every source whose most specific rule is at a less specific level, whatever the numbers; precedences only compare sources with rules at the same level. So a rule always puts its source above the sources without one at that level, and an order set at one level, such as one record's order for an attribute, puts the sources it lists above the rest, which keep the order of the next level down. A source added later lands below every order someone set.
+Sources rank by level first. A source with a rule at a more specific level outranks every source whose most specific rule is at a less specific level, whatever the numbers; precedences only compare sources with rules at the same level. So a rule always puts its source above the sources without one at that level, and an order set at one level, such as one record's order for an attribute, puts the sources it lists above the rest, which keep the order of the next less specific level. A source added later lands below every order someone set.
 
 `precedence_order` lists the active sources in rank order (see [Listing inactive sources in a precedence order](#listing-inactive-sources-in-a-precedence-order) for the others), each with the most specific level it has a rule at (unless that level is skipped, see [When records should follow the model's order for a while](#when-records-should-follow-the-models-order-for-a-while)), named after the call that sets it, `:record_attribute`, `:record`, `:model_attribute`, `:model` or `:global`, the precedence of its rule at that level, and the ruleset the rules at that level come from, `nil` for the base rules and for a record's own rules (see [Rulesets](#rulesets)). Without `attribute:`, it lists the order for every attribute, whose levels are `:record`, `:model` and `:global`. Precedences compare only within a level, so show each with its level, as "record attribute 1 · record 2", rather than ranking sources by the number.
 
@@ -350,7 +350,7 @@ A ruleset selector names each record's ruleset, as a method name or a Proc given
     # => [{ source: business_registry, level: :model_attribute, ruleset: 'north' }, ...]
   ```
 
-- **A record's own rules come first,** unless skipped (see [When records should follow the model's order for a while](#when-records-should-follow-the-models-order-for-a-while)). Below them, a record whose ruleset has rules ranks by that ruleset's attribute, model-wide and global rules; any other record ranks by the base rules. The two are never mixed. A ruleset is a complete set of orders, so a change to the base rules can't reach a ruleset's records in a way nobody chose there, and removing an order in a ruleset falls back to that ruleset's next level.
+- **A record's own rules come first,** unless skipped (see [When records should follow the model's order for a while](#when-records-should-follow-the-models-order-for-a-while)). Below them, a record whose ruleset has rules ranks by that ruleset's attribute, model-wide and global rules; any other record ranks by the base rules. The two are never mixed. A ruleset is a complete set of orders, so a change to the base rules can't reach a ruleset's records in a way nobody chose there, and removing an order in a ruleset falls back to that ruleset's next less specific level.
 - **The first rule written to a ruleset copies the base rules into it.** Every model-wide and global base rule is copied, in the same transaction as the rule being written, so the ruleset's records rank exactly as before except for that rule. From then on the ruleset keeps its own copy, and doesn't follow later changes to the base rules. `LaForge.fork_ruleset('north')` makes the copy without changing anything, and does nothing for a ruleset that has rules already.
 - **`LaForge.reset_ruleset('north')`** deletes the ruleset's rules, so its records follow the base rules again. `LaForge.rulesets` lists the rulesets that have rules. Rulesets are created as they're used, and are named by Strings or Symbols of at most 100 characters. Names are case-sensitive, so `North` and `north` are two rulesets.
 - **Only model-wide and global rules belong to a ruleset.** A record's own rules apply whatever its ruleset, unless skipped, so the record-level methods take no `ruleset:`.
@@ -685,7 +685,7 @@ A change to one record can be made to expire, so the record goes back to what it
 
 - **Recording the value again, or setting the order again, replaces its expiry**; leaving the options out clears it. A precedence passed with `precedence:` while recording takes the same expiry.
 - **An expiry on a source applies to values. Membership expires only at a time.** A member list, and a member's inclusion or exclusion in an edit, take `expires_at:` and leave out `expires_on:` and `expires_when:`. The values recorded with them take all three (see [Expiring a member list](#expiring-a-member-list)).
-- **An expired row is left out of forging, and kept.** Like an inactive source's entries, an expired value no longer counts, so the attribute falls back to the next source, or keeps its value where no other source has one; an expired order no longer ranks, so the next level's order applies. The rows stay readable, so a settings screen can show when a change expired, and removing them is up to the application. `source_precedences` lists only the rules that still count.
+- **An expired row is left out of forging, and kept.** Like an inactive source's entries, an expired value no longer counts, so the attribute falls back to the next source, or keeps its value where no other source has one; an expired order no longer ranks, so the order at the next less specific level applies. The rows stay readable, so a settings screen can show when a change expired, and removing them is up to the application. `source_precedences` lists only the rules that still count.
 - **An expiry on part of an attribute group applies to the whole group.**
 - **Only changes to one record expire.** Model-wide and global rules are configuration; giving one an expiry raises.
 
@@ -751,7 +751,7 @@ A correction that should hold until the source agrees with it, and outrank that 
     place.update_precedence_order([map_editor], attribute: :name, expires_on: cadastre, expires_when: :matches)
   ```
 
-- **The order lists only the correcting source.** Sources not listed rank below it, in the order of the next level down, so `[map_editor]` ranks the same as an order listing the map editor first and every other source after it in that order.
+- **The order lists only the correcting source.** Sources not listed rank below it, in the order of the next less specific level, so `[map_editor]` ranks the same as an order listing the map editor first and every other source after it in that order.
 - **The `expires_on:` source is not listed.** Each rule in an order compares its own source's entry with the `expires_on:` source's, so a rule for the cadastre would compare its entry with itself, and a rule for a source with no entry on the record has nothing to compare. Both raise.
 - **Both end together.** The entry and the rule both compare the map editor's name with the cadastre's, so the cadastre value that matches ends both.
 - **The entry doesn't need the rule.** It expires when the cadastre agrees, wherever the map editor ranks, so where the map editor already outranks the cadastre, record the value alone.
