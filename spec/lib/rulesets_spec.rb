@@ -441,13 +441,20 @@ describe 'Rulesets' do
   context 'when the migration changes the schema' do
     self.use_transactional_tests = false # MySQL commits a schema change at once
 
-    it 'adds the ruleset column and indexes with the generated migration, and takes them away again' do
-      migration_class_name = 'AddRulesetToLaforgePrecedenceRules'
+    def migration(template_name, migration_class_name)
       migration_version = "[#{ActiveRecord::VERSION::MAJOR}.#{ActiveRecord::VERSION::MINOR}]"
-      template = File.read(File.expand_path('../../lib/generators/laforge/templates/rulesets_migration.rb.tt', __dir__))
-      migration = Module.new.tap { |namespace| namespace.module_eval(ERB.new(template).result(binding)) }.const_get(migration_class_name)
+      template = File.read(File.expand_path("../../lib/generators/laforge/templates/#{template_name}.rb.tt", __dir__))
+      Module.new.tap { |namespace| namespace.module_eval(ERB.new(template).result(binding)) }.const_get(migration_class_name)
+    end
+
+    # The migration that came after this one, which is taken down first and put back after, as an upgrade runs them
+    let(:member_precedence_migration) { migration('member_precedence_migration', 'AddMemberKeyToLaforgePrecedenceRules') }
+
+    it 'adds the ruleset column and indexes with the generated migration, and takes them away again' do
+      migration = migration('rulesets_migration', 'AddRulesetToLaforgePrecedenceRules')
       indexes = -> { ActiveRecord::Base.connection.indexes(:laforge_precedence_rules).to_h { |index| [index.name, index.columns] } }
       LaForge.fork_ruleset('north')
+      ActiveRecord::Migration.suppress_messages { member_precedence_migration.migrate(:down) }
 
       ActiveRecord::Migration.suppress_messages { migration.migrate(:down) }
       LaForge::PrecedenceRule.reset_column_information
@@ -461,7 +468,10 @@ describe 'Rulesets' do
       ruleset_column = LaForge::PrecedenceRule.columns_hash['ruleset']
       expect([ruleset_column.collation, ruleset_column.null, ruleset_column.default]).to eq(['utf8mb4_bin', false, ''])
       expect(LaForge.rulesets).to be_empty # going down deleted them
-    ensure
+    ensure # puts back what a failure left down, in order, so the schema the other specs need is back
+      columns = -> { LaForge::PrecedenceRule.tap(&:reset_column_information).column_names }
+      ActiveRecord::Migration.suppress_messages { migration.migrate(:up) } unless columns.call.include?('ruleset')
+      ActiveRecord::Migration.suppress_messages { member_precedence_migration.migrate(:up) } unless columns.call.include?('member_key')
       LaForge::PrecedenceRule.reset_column_information
     end
   end

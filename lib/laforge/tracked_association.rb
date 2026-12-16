@@ -341,18 +341,28 @@ module LaForge
     # `entomb`), so a source listing it again is still recognized. Reads only the association's entries. Each changed
     # entry is saved now, keeping its recorded_at, since its source said nothing new. One with unsaved changes of its
     # own is changed in memory, for the owner's save to write too. When the destroy is rolled back, the owner's loaded
-    # entries get their values back.
+    # entries get their values back. For a member keyed by primary key, the owner's precedence orders for the member
+    # follow its exclusion, as `entomb_member` and `forgotten_member_rules` have them, and are saved or destroyed now
+    # likewise, and the owner's loaded orders get their keys back when the destroy is rolled back. Reads only the
+    # association's orders for single members, unless the owner's rules are loaded. A member keyed by its columns keeps
+    # them, as its key still names the same member.
     def forget_destroyed(record)
       entries = stored_member_lists
       values = entries.to_h { |entry| [entry, entry.value] }
       saved = entries.reject { |entry| entry.new_record? || entry.changed? }
+      rules = config.primary_keyed? ? (@member_rules = stored_member_rules) : []
+      states = rules.to_h { |rule| [rule, [rule.member_key, rule.marked_for_destruction?]] }
+      saved_rules = rules.reject { |rule| rule.new_record? || rule.changed? || rule.marked_for_destruction? }
       key = config.record_key(record)
       entries.each do |entry|
         value = MemberList.new(entry.value).forgetting_destroyed(config, key)
         entry.value = value unless value == entry.value
       end
       entomb_member(record, entries, entries.select(&:counts_for_forging?)) if config.tombstone_matcher
+      forgotten_member_rules([key], entries).each(&:mark_for_destruction) if config.primary_keyed?
+      restore_rules_on_rollback(states.reject { |rule, state| state == [rule.member_key, rule.marked_for_destruction?] }, saved_rules)
       saved.select(&:changed?).each(&:save!)
+      saved_rules.each { |rule| rule.marked_for_destruction? ? owner.precedence_rules.destroy(rule) : (rule.save! if rule.changed?) }
       restore_on_rollback(values, saved) if owner.association(:data_entries).loaded?
     end
 
@@ -378,6 +388,7 @@ module LaForge
       forget_removed_without_tombstone
       prune_withdrawn
       entomb if config.tombstone_matcher
+      forget_rules_of_removed if config.primary_keyed?
       remove_unclaimed(records)
     end
 
@@ -406,7 +417,7 @@ module LaForge
     # Names each saved member of `created` by its id, in place of its placeholder key, in every member list of the
     # association, expired or not, since `source_values` and `withdraw_source` read what an expired one names. A member
     # built by its key columns keeps that key. Each changed member list is saved at once and keeps its recorded_at, since
-    # its source said nothing new.
+    # its source said nothing new. So is each of the owner's precedence orders for a member built for a tombstone's key.
     def name_created(created)
       names = created.select { |_, record| record.persisted? }.transform_values { |record| config.key_hash(record) }
       return if names.empty?
@@ -417,6 +428,7 @@ module LaForge
         value = MemberList.new(entry.value).renamed(config, names)
         entry.update!(value: value) unless value == entry.value
       end
+      rename_member_rules(names).each { |rule| rule.save! if rule.persisted? }
     end
 
     # Returns the tombstone that would decide the membership of the unsaved member `record` against the source with
@@ -425,17 +437,15 @@ module LaForge
     def resolved_tombstone(record, source_id)
       return unless config.tombstone_matcher
 
-      outranking = tombstones.select { |tombstone| owner.laforge.outranks?(config.name, tombstone.source_id, source_id) }
-      match_tombstone(record, outranking)
+      outranking = held_tombstones.select { |tombstone| owner.laforge.outranks?(config.name, tombstone.source_id, source_id, member_key: config.rule_key(config.key_of(tombstone.key))) }
+      match_tombstone(record, outranking.uniq(&:token)) # each holder ranked, as an order for the member can rank any first
     end
 
     # Returns the tombstones whose exclusions have not expired in the member lists a forge reads, which leaves out those
     # of inactive sources, expired entries and entries marked for destruction. The highest-precedence source's come
     # first, and each token once.
     def tombstones
-      member_lists.reject { |entry, _| entry.marked_for_destruction? }
-             .flat_map { |entry, list| list.counting_tombstones(config).map { |item| Tombstone.new(owner, config, entry.source_id, item) } }
-             .uniq(&:token)
+      held_tombstones.uniq(&:token)
     end
 
     # Returns `list` with each new member the tombstone matcher matches to a tombstone named by that tombstone's key,
@@ -475,12 +485,17 @@ module LaForge
       candidates = record ? record.laforge.forging_entries.reject { |entry| entry.marked_for_destruction? || config.nested_config(entry.attribute_name) } : []
       record&.laforge&.reset_resolver_unless_held # a loaded member's selector value may have changed since it last ranked
 
-      deciding = member_lists.find { |_, list| list.decision(config, key) }
+      lists = lists_for(key)
+      deciding = lists.find { |_, list| list.decision(config, key) } if named_keys.include?(key) # as `resolution` counts a decision
+
+      decision = deciding && deciding[1].decision(config, key)
 
       {
-        membership: (deciding[0].source if deciding && deciding[1].decision(config, key) == :include),
-        listed_by: member_lists.select { |_, list| list.decision(config, key) == :include }.map { |entry, _| entry.source },
-        excluded_by: member_lists.select { |_, list| list.partial? && list.decision(config, key) == :exclude }.map { |entry, _| entry.source },
+        membership: (deciding[0].source if decision == :include),
+        decided_by: deciding&.first&.source,
+        decision: decision,
+        listed_by: lists.select { |_, list| list.decision(config, key) == :include }.map { |entry, _| entry.source },
+        excluded_by: lists.select { |_, list| list.partial? && list.decision(config, key) == :exclude }.map { |entry, _| entry.source },
         attributes: record ? record.laforge.resolve_entries(candidates).transform_values { |deciding, _| deciding.source } : {}
       }
     end
@@ -685,6 +700,7 @@ module LaForge
       known = tombstones
       return if known.empty?
 
+      @named_keys = nil # the renamed lists name other keys
       @member_lists = member_lists.map do |entry, list|
         next [entry, list] if entry.marked_for_destruction?
 
@@ -902,6 +918,66 @@ module LaForge
         value = list.with(tombstones: tombstones)
         entry.value = value unless value == entry.value
       end
+      rename_member_rules({ key => tombstone }) # so the exclusion keeps the rank the owner gave the member
+    end
+
+    # Has the owner's save destroy the orders `forgotten_member_rules` finds for each member the forge removes, unless a
+    # later forge before the save keeps the member (see `PendingWrites#forget_rules`)
+    def forget_rules_of_removed
+      return if existing.empty? || member_rules.empty?
+
+      entries = owner.laforge.association_member_lists(config, inactive: true).map(&:first)
+      forgotten = forgotten_member_rules(existing.keys, entries).group_by(&:member_key)
+      existing.each { |key, record| owner.laforge.pending_writes.forget_rules(record, forgotten.fetch(config.rule_key(key), [])) }
+    end
+
+    # Returns the owner's precedence orders, not marked for destruction, for each member in `keys` that none of
+    # `entries`, the association's member lists, names any more, as when the member is gone and no exclusion of it stays.
+    # An order for a member named by its id would otherwise rank a new row that took the id.
+    def forgotten_member_rules(keys, entries)
+      named = entries.reject(&:marked_for_destruction?).flat_map { |entry| MemberList.new(entry.value).listed_keys(config) }.map { |member| config.key_of(member) }
+      forgotten = (keys - named).map { |key| config.rule_key(key) }
+      forgotten.empty? ? [] : member_rules.select { |rule| forgotten.include?(rule.member_key) && !rule.marked_for_destruction? }
+    end
+
+    # Names the owner's precedence orders for each member whose key is in `names` by the key hash `names` maps it to, in
+    # memory, and returns the orders renamed
+    def rename_member_rules(names)
+      stored = names.to_h { |key, key_hash| [config.rule_key(key), config.rule_key(config.key_of(key_hash))] }
+      member_rules.select { |rule| stored.key?(rule.member_key) }.each { |rule| rule.member_key = stored[rule.member_key] }
+    end
+
+    # Gives each order for a single member in `states`, which `forget_destroyed` renamed or marked for destruction, the
+    # member key and mark it had, `[member_key, marked]`, when the current transaction rolls back, as
+    # `restore_on_rollback` does for the member lists. Each of `saved` is left with no unsaved change, and one destroyed
+    # is put back among the owner's loaded rules.
+    def restore_rules_on_rollback(states, saved)
+      return if states.empty? || !owner.association(:precedence_rules).loaded? # the owner holds none of them
+
+      ::ActiveRecord::Base.current_transaction.after_rollback do
+        loaded = owner.precedence_rules.target
+        states.each do |rule, (key, marked)|
+          was_saved = saved.any? { |candidate| candidate.equal?(rule) }
+          rule.restore_attributes if was_saved # such as the updated_at of the rolled back save
+          rule.member_key = key
+          rule.clear_attribute_changes(['member_key']) if was_saved
+          LaForge::ActiveRecord.set_marked_for_destruction(rule, marked)
+          loaded << rule unless loaded.any? { |candidate| candidate.equal?(rule) }
+        end
+      end
+    end
+
+    # Returns the owner's precedence orders for single members of the association, or those `forget_destroyed` read
+    def member_rules
+      @member_rules || owner.laforge.member_precedence_rules.select { |rule| rule.attribute_name == config.name }
+    end
+
+    # Returns the owner's precedence orders for single members of the association, from the loaded rules when they are,
+    # and otherwise read with one query for the association's alone
+    def stored_member_rules
+      return member_rules if owner.association(:precedence_rules).loaded?
+
+      owner.precedence_rules.where(attribute_name: config.name).where.not(member_key: PrecedenceRule::ANY_MEMBER).to_a
     end
 
     # Returns the owner's member list entries for the association, without those marked for destruction, from the
@@ -1015,15 +1091,14 @@ module LaForge
     #   and those no member list covers and none withdrew
     def resolution
       @resolution ||= begin
-        decision = ->(key) { member_lists.lazy.filter_map { |_, list| list.decision(config, key) }.first }
-        named = member_lists.flat_map { |_, list| list.listed_keys(config) }.map { |member| config.key_of(member) }.to_set
+        decision = ->(key) { lists_for(key).lazy.filter_map { |_, list| list.decision(config, key) }.first }
 
         candidates = member_lists.flat_map { |_, list| list.include }.uniq { |member| config.key_of(member) }
         included = config.drop_dangling(candidates.select { |member| decision.(config.key_of(member)) == :include })
         included_keys = included.map { |member| config.key_of(member) }
 
         undecided = existing.keys.reject do |key|
-          included_keys.include?(key) || (named.include?(key) && (decision.(key) || member_lists.any? { |_, list| list.withdrew?(config, key) }))
+          included_keys.include?(key) || (named_keys.include?(key) && (decision.(key) || member_lists.any? { |_, list| list.withdrew?(config, key) }))
         end
 
         [included, undecided]
@@ -1077,6 +1152,29 @@ module LaForge
     # Returns the association's entries in precedence order, each paired with its member list, as read when first called
     def member_lists
       @member_lists ||= owner.laforge.association_member_lists(config)
+    end
+
+    # Returns the keys of the members the member lists a forge reads name, as `AssociationConfig#key_of` returns them. A
+    # complete list decides only the members some member list names.
+    def named_keys
+      @named_keys ||= member_lists.flat_map { |_, list| list.listed_keys(config) }.map { |member| config.key_of(member) }.to_set
+    end
+
+    # Returns every copy of the tombstones `tombstones` returns, one for each member list that holds it
+    def held_tombstones
+      member_lists.reject { |entry, _| entry.marked_for_destruction? }
+                  .flat_map { |entry, list| list.counting_tombstones(config).map { |item| Tombstone.new(owner, config, entry.source_id, item) } }
+    end
+
+    # Returns `member_lists` in the order that decides the member with `key`. That is the order of the owner's rules for
+    # that member when it has one that counts, then the order of `member_lists` among sources that rank alike, and
+    # otherwise the order of `member_lists`.
+    def lists_for(key)
+      member_key = config.rule_key(key)
+      @ranked_member_keys ||= member_rules.select(&:counts?).map(&:member_key).to_set
+      return member_lists unless @ranked_member_keys.include?(member_key)
+
+      member_lists.each_with_index.sort_by { |(entry, _), index| owner.laforge.rank_of(entry, member_key: member_key).map(&:-@) + [index] }.map(&:first)
     end
 
     def association

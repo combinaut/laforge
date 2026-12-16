@@ -86,6 +86,17 @@ If your Gemfile uses the old `laforge` gem name, change it to `combinaut_laforge
 
 Upgrade in order, oldest first. From 0.0.1.alpha, follow [Upgrading from 0.0.1.alpha to 1.0](#upgrading-from-001alpha-to-10) before [Upgrading from 1.1](#upgrading-from-11), since its migrations read the sources' `name` column, which the upgrade from 1.1 renames to `key`.
 
+### Upgrading from 1.3
+
+1. Add `member_key` to `laforge_precedence_rules`, which holds the member a precedence order for one member of a tracked association ranks for (see [When one member needs its own order](#when-one-member-needs-its-own-order)). Every existing rule is for no one member. The migration replaces the unique index on the rules' scope and source with one that takes `member_key`. Deploy it before the code, since saving any rule writes the column, which fails until the column exists; reading rules works either way.
+
+  ```bash
+    rails generate laforge:member_precedence
+    rails db:migrate
+  ```
+
+  A record's `precedence_rules` now include its orders for single members, whose `member_key` isn't `''`; `member_precedence_rules` returns those alone, and `source_precedences` leaves them out. Code that queries `LaForge::PrecedenceRule` for a record's rules, such as `LaForge::PrecedenceRule.for_records(Place)`, finds both, and tells them apart by `member_key`, `''` for every rule that isn't on one member. `precedence_order` and `LaForge::PrecedenceRule::LEVELS` have a new most specific level, `:member`.
+
 ### Upgrading from 1.2
 
 1. Check that each tracked association's member model declares a `belongs_to` that points at the owner as the association does, such as `belongs_to :place` for `has_many :tenants`, or `belongs_to :occupiable, polymorphic: true` for `has_many :tenants, as: :occupiable`. Most models already do. LaForge finds a destroyed member's owner through it (see [When the application destroys a member](#when-the-application-destroys-a-member)). Without one, the owner's tracked associations raise when first used, naming the `belongs_to` to add.
@@ -215,7 +226,7 @@ Each of LaForge's methods on a model and its records is also reachable through `
 
 ### Precedence
 
-A source's precedence ranks its values everywhere, unless a more specific rule applies. Rules are kept in the `laforge_precedence_rules` table at five levels, from the most specific to the least. Set the sources' order at a level, and LaForge chooses the numbers.
+A source's precedence ranks its values everywhere, unless a more specific rule applies. Rules are kept in the `laforge_precedence_rules` table at five levels, from the most specific to the least, and a sixth, `:member`, ranks the sources deciding one member of a tracked association (see [When one member needs its own order](#when-one-member-needs-its-own-order)). Set the sources' order at a level, and LaForge chooses the numbers.
 
 | Level | Applies to | Set with |
 |---|---|---|
@@ -847,6 +858,22 @@ The payload carries the entry's expiry, so recording the same value again with a
 
 Writes that skip callbacks publish nothing. These are `LaForge.merge` moving entries between records, and rows removed by database cascades, such as when a source is deleted.
 
+Each precedence rule created, changed in its precedence or expiry, or destroyed publishes `LaForge::PrecedenceRule::CHANGED` (`'precedence_rule_changed.laforge'`) the same way, once the write commits. An expiry on a source that fires publishes its `expires_at`, so an application can end a related rule at the same time, such as the owner's order for one member when the member's own order expires.
+
+  ```ruby
+    ActiveSupport::Notifications.subscribe(LaForge::PrecedenceRule::CHANGED) do |*, payload|
+      payload # => { rule:, record_type:, record_id:, attribute_name:, member_key:, source_id:, ruleset:, level:, precedence_was:, precedence:, destroyed:, expires_at:, expires_on_source_id:, expires_when: }
+      next unless payload[:record_type] == 'Tenant' && payload[:expires_at] && !payload[:destroyed]
+
+      tenant = Tenant.find(payload[:record_id])
+      place = tenant.occupiable
+      place.update_precedence_order([cadastre], attribute: :tenants, member: tenant, expires_at: payload[:expires_at])
+      place.save!
+    end
+  ```
+
+`member_key` is the member's key hash for an order on one member, and nil otherwise. `ruleset` is nil for the base rules, and `level` is one of `LaForge::PrecedenceRule::LEVELS`. Rules written without callbacks publish nothing: those `LaForge.merge` moves, those `LaForge.fork_ruleset` copies and `LaForge.reset_ruleset` deletes, and those deleted with their record or source. Renaming an order for one member, when its member gets a tombstone or a new id, publishes nothing either.
+
 ### Counting across records
 
 Counts across many records, such as how many places have an order of their own for the name, counting their orders for every attribute, are queries on LaForge's tables, such as `LaForge::PrecedenceRule.for_records(Place).where(attribute_name: ['name', LaForge::PrecedenceRule::ANY_ATTRIBUTE]).distinct.count(:record_id)` or `LaForge::DataEntry.with_source(map_editor).with_attribute(:name).where(record_type: 'Place').count`. The default index on `laforge_data_entries` starts with the record, so for counts by attribute and source on a large table, add one.
@@ -874,7 +901,7 @@ When two records turn out to be the same, merge what LaForge holds for the dupli
 - **A duplicate's expired member list** adds nothing to the survivor's member list from the same source, so a member only that expired member list included is a row no member list names on the survivor.
 - **Not touched:** associations LaForge doesn't track, and the duplicate itself, which is left with no LaForge data for the application to archive or destroy.
 
-The result says what moved and what conflicted, as `{ entries_moved:, entries_conflicting: [{ attribute:, source:, kept: }], precedence_rules_moved:, precedence_rules_conflicting: [...], members_moved: { 'tenants' => [ids] }, members_merged: { 'place_categories' => [{ kept:, removed: }] } }`, where a conflict between both records' orders for every attribute has `attribute: ''`. Both records must be saved, of the same model, and have no unsaved entries or rules. The merge runs in a transaction and is saved immediately.
+The result says what moved and what conflicted, as `{ entries_moved:, entries_conflicting: [{ attribute:, source:, kept: }], precedence_rules_moved:, precedence_rules_conflicting: [{ attribute:, member_key:, source:, kept: }], members_moved: { 'tenants' => [ids] }, members_merged: { 'place_categories' => [{ kept:, removed: }] } }`, where a conflict between both records' orders for every attribute has `attribute: ''`, and `member_key:` is the member's key hash for a conflict between both records' orders for one member (see [When one member needs its own order](#when-one-member-needs-its-own-order)), or nil. An order for one member moves to the survivor with its member key, which a merged member keeps, since members are merged only when their keys are equal. Both records must be saved, of the same model, and have no unsaved entries or rules. The merge runs in a transaction and is saved immediately.
 
 ### Pitfalls
 
@@ -1197,6 +1224,29 @@ A `precedence:` given while recording covers everything the payload says, as it 
     Tenant.update_attribute_source_precedence(:registration_number, business_registry, 100)
   ```
 
+#### When one member needs its own order
+
+To rank the sources differently for one member, such as when an editor confirms that the cadastre is right to exclude one tenant the business directory lists, set the owner's precedence order for that member. It ranks the member lists deciding that member's membership above the owner's order for the association, and the sources it doesn't list keep that order below them. It ranks nothing else, so the member's own attributes keep following the member's own rules.
+
+  ```ruby
+    place.update_precedence_order([cadastre], attribute: :tenants, member: tenant, expires_at: 1.month.from_now)
+    place.forge!                       # the cadastre's exclusion decides this tenant, the directory still decides the others
+    place.precedence_order(attribute: :tenants, member: tenant)
+    # => [{ source: cadastre, level: :member, precedence: 1, ruleset: nil, expires_at: ... }, { source: map_editor, level: :global, ... }, ...]
+    place.update_precedence_order(nil, attribute: :tenants, member: tenant) # back to the association's order
+  ```
+
+`member:` takes a saved member, its key hash, such as `{ id: 7 }` or `{ category_id: 3 }`, or a tombstone. A member with no id yet raises, so save it first, as the `forge!` that creates it does. So does a saved member of another owner, since the order would rank nothing. The order is one of the owner's own rules, saved with the owner, and applies whatever its ruleset. `skip_record_levels` skips it with the owner's other rules for the association. A has_many takes it; a has_one is ranked as a whole.
+
+It expires at a time only, with `expires_at:`, since membership expires only at a time. `expires_on:` and `expires_when:` raise. To end it together with another rule, such as the member's own order for an attribute that expires on a source, subscribe to `LaForge::PrecedenceRule::CHANGED` and give one rule the `expires_at` the other gets (see [Following changes](#following-changes)).
+
+The order stays with the member's key:
+
+- **A member removed by an exclusion** keeps it, named by the tombstone's key as the member lists name the member, so the exclusion keeps its rank when a source lists the member again. When a forge builds the member again for that tombstone, the order names its new id.
+- **A member keyed by primary key that no member list names once it's gone**, whether a forge removed it or the application destroyed it, loses it, so a new row that takes its id isn't ranked by it. A forge's removal drops it at the owner's save, so a later forge before the save that keeps the member keeps the order too.
+- **A member keyed by its columns** keeps it when its row goes, as its key still names the same member.
+- **The owner's destroy** deletes it with the owner's other rules, publishing nothing.
+
 ### Keys
 
 - A member list cannot name the same member twice.
@@ -1263,7 +1313,7 @@ Destroying a member outside a forge, as an importer does with the members `unlis
 - **A member list left covering nothing** stays until the owner's next forge destroys it.
 - **An owner loaded before the destroy** keeps the member lists it loaded, unless the member was destroyed through it, as `place.tenants.destroy(tenant)` does. Reload it before forging it. A member list of that owner with unsaved changes of its own is changed in memory, and the owner's save writes both. When the destroy is rolled back, its loaded member lists get their values back.
 - **The owner of the owner** keeps what its member lists hold pending for the owner, such as an `opening_hours:` list for a tenant, until its next forge records it on the owner, which can build the destroyed member again. Forge it before destroying members below it.
-- **Destroying many members** costs, for each member, a query for each scoped association on its owner's foreign key, a write for each member list that names it, and a query to load its owner unless the member was loaded through the owner's association with its inverse set, which Rails doesn't set for a scoped association unless `automatic_scope_inversing` is on. Each changed member list is saved with the destroy, in its transaction, and keeps its `recorded_at`.
+- **Destroying many members** costs, for each member, a query for each scoped association on its owner's foreign key, a write for each member list that names it, and a query to load its owner unless the member was loaded through the owner's association with its inverse set, which Rails doesn't set for a scoped association unless `automatic_scope_inversing` is on. A member keyed by primary key also costs a query for its owner's orders for single members of the association, unless the owner's rules are loaded, and a write for each order for that member renamed or destroyed (see [When one member needs its own order](#when-one-member-needs-its-own-order)). Each changed member list is saved with the destroy, in its transaction, and keeps its `recorded_at`.
 
 LaForge finds the owner through the member's `belongs_to`, which declares the same `primary_key:` as the owner's association, as Rails needs to keep the link. A member model with no such `belongs_to` raises when the owner's tracked associations are first used, naming the `belongs_to` to add. An association with `primary_key:` needs a `belongs_to` with that `primary_key:` even when the member model has another on the same foreign key, such as one by id for another association.
 
@@ -1310,11 +1360,13 @@ The withdrawn keys exist because LaForge leaves alone rows that no member list h
     Place.source_values(:tenants, records: places)                  # the same for many records, in a constant number of queries
     place.new_member(:tenants, 'draft-1') # => the tenant a forge of this place built for the new member with the token 'draft-1', or nil
     place.member_sources(:tenants, id: 7)
-    # => { membership: map_editor, listed_by: [map_editor, business_directory], excluded_by: [],
+    # => { membership: map_editor, decided_by: map_editor, decision: :include, listed_by: [map_editor, business_directory], excluded_by: [],
     #      attributes: { 'name' => business_directory } }
     place.unlisted_members(:tenants)     # => the saved tenants no member list that counts includes
     place.forge_diff['tenants']          # => { added: [...], removed: [...], changed: [...] }, and skipped: when any would be; a new member is added as its attributes
   ```
+
+`decided_by` names the source whose member list decides the member's membership, ranked as a forge ranks it, an order for that member included, and `decision` says whether that list includes it, `:include`, or excludes it, `:exclude`. Both are nil when no member list that counts names the member, included or excluded, so an exclusion that decides is told apart from a member nothing decides. A complete list alone doesn't decide a member it doesn't name, as a forge leaves such a member as it is. `excluded_by` names every partial list excluding the member, whatever its rank.
 
 A member's own `data_source_keys` and `data_source?` count only the sources with entries on the member. A source that lists the member without saying anything about it, such as a map editor including it by its member key, is not among them; `member_sources` on the owner names it. So an orphan check that asks whether another source still claims a member should check both.
 

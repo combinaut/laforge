@@ -78,16 +78,16 @@ module LaForge
 
     def merge_precedence_rules(survivor, duplicate, on_conflict, result)
       type = PrecedenceRule.model_type(survivor.class)
-      kept = PrecedenceRule.where(record_type: type, record_id: survivor.id).index_by { |rule| [rule.attribute_name, rule.source_id] }
+      kept = PrecedenceRule.where(record_type: type, record_id: survivor.id).index_by { |rule| [rule.attribute_name, rule.member_key, rule.source_id] }
 
       PrecedenceRule.where(record_type: type, record_id: duplicate.id).find_each do |rule|
-        other = kept[[rule.attribute_name, rule.source_id]]
+        other = kept[[rule.attribute_name, rule.member_key, rule.source_id]]
         if other.nil?
           rule.update_columns(record_id: survivor.id)
           result[:precedence_rules_moved] += 1
         else
           keep_survivors = kept_row(other, rule, on_conflict).equal?(other)
-          result[:precedence_rules_conflicting] << { attribute: rule.attribute_name, source: rule.source, kept: keep_survivors ? :survivor : :duplicate } unless other.precedence == rule.precedence
+          result[:precedence_rules_conflicting] << { attribute: rule.attribute_name, member_key: rule.member_key_hash, source: rule.source, kept: keep_survivors ? :survivor : :duplicate } unless other.precedence == rule.precedence
           if keep_survivors
             rule.destroy!
           else
@@ -205,7 +205,8 @@ module LaForge
   # - entries_moved: how many entries moved to the survivor
   # - entries_conflicting: [{ attribute:, source:, kept: }] for each attribute entry both had with different values
   # - precedence_rules_moved, precedence_rules_conflicting: the same for per-record precedence rules, where a record's
-  #   rule for every attribute has the attribute `PrecedenceRule::ANY_ATTRIBUTE`, `''`
+  #   rule for every attribute has the attribute `PrecedenceRule::ANY_ATTRIBUTE`, `''`, and each conflict has the
+  #   `member_key:` of a rule on one member of a tracked association, or nil
   # - members_moved: { association name => [member ids] } moved to the survivor
   # - members_merged: { association name => [{ kept:, removed: }] } merged into one of the survivor's members
   def self.merge(survivor, duplicate)

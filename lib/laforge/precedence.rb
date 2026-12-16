@@ -4,7 +4,7 @@ module LaForge
   module Precedence
     extend ActiveSupport::Concern
 
-    API = %i[update_attribute_source_precedence update_source_precedence update_precedence_order precedence_order source_precedences].freeze
+    API = %i[update_attribute_source_precedence update_source_precedence update_precedence_order precedence_order source_precedences member_precedence_rules].freeze
     CLASS_API = %i[update_attribute_source_precedence update_source_precedence update_precedence_order precedence_order source_precedences].freeze
     # What to do instead of passing a blank `attribute:` to an order, for the error that refuses it
     EVERY_ATTRIBUTE_ORDER = 'leave out attribute: for the order for every attribute'
@@ -42,16 +42,23 @@ module LaForge
     # order applies. Setting it again replaces the expiry, leaving them out clears it, and passing any with no sources
     # raises. With `expires_when: :matches`, each source's rule expires on its own, and raises as `assert_can_match!`
     # does, so the order for every attribute raises for it.
-    def update_precedence_order(sources, attribute: nil, expires_at: nil, expires_on: nil, expires_when: nil, ruleset: nil)
+    #
+    # With `member:`, a saved member or its key hash, sets the order for that member of the tracked association
+    # `attribute:`, which ranks the member lists deciding its membership above the record's order for the association,
+    # and ranks nothing else (see `member_rule_key`). It takes `expires_at:` alone, since membership expires only at a
+    # time, and raises for `expires_on:` and `expires_when:`.
+    def update_precedence_order(sources, attribute: nil, member: nil, expires_at: nil, expires_on: nil, expires_when: nil, ruleset: nil)
       assert_no_ruleset!(ruleset, :update_precedence_order)
       self.class.assert_rule_attribute!(attribute, where: "#{record.class.name}#update_precedence_order", instead: Precedence::EVERY_ATTRIBUTE_ORDER) unless attribute.nil?
       attribute_name = attribute ? attribute.to_s : PrecedenceRule::ANY_ATTRIBUTE
       source_ids = DataSource.normalize_source_ids(sources)
-      where = "#{record.class.name}#update_precedence_order#{"(attribute: :#{attribute})" if attribute}"
+      where = "#{record.class.name}#update_precedence_order#{"(attribute: :#{attribute}#{', member:' unless member.nil?})" if attribute}"
+      member_key = member.nil? ? PrecedenceRule::ANY_MEMBER : member_rule_key(attribute, member, where: where, expires_on: expires_on, expires_when: expires_when)
       settings = RecordingSettings.given(expires_at: expires_at, expires_on: expires_on, expires_when: expires_when, where: where, removing: ("no sources" if source_ids.empty?))
       assert_can_match!(attribute_name, source_ids, settings, where: where, instead: 'Pass attribute: for each attribute whose order should end on a match')
-      record.precedence_rules.select { |rule| rule.attribute_name == attribute_name && !source_ids.include?(rule.source_id) }.each { |rule| write_precedence_rule(attribute_name, rule.source_id, settings.with_precedence(nil)) }
-      rules = source_ids.each_with_index.map { |source_id, index| write_precedence_rule(attribute_name, source_id, settings.with_precedence(source_ids.size - index)) }
+      record.precedence_rules.select { |rule| rule.attribute_name == attribute_name && rule.member_key == member_key && !source_ids.include?(rule.source_id) }
+                             .each { |rule| write_precedence_rule(attribute_name, rule.source_id, settings.with_precedence(nil), member_key: member_key) }
+      rules = source_ids.each_with_index.map { |source_id, index| write_precedence_rule(attribute_name, source_id, settings.with_precedence(source_ids.size - index), member_key: member_key) }
       expire_matched(rules) if settings.trigger.compares_values?
     end
 
@@ -65,39 +72,54 @@ module LaForge
     # level. Raises for a blank `attribute:`, which names none. With `include_inactive: true`, also returns the inactive
     # sources, each where it would rank if active. Forging leaves them out either way, and `source.active` tells them
     # apart.
-    def precedence_order(attribute: nil, include_inactive: false)
+    #
+    # With `member:`, as `update_precedence_order` takes it, returns the order deciding that member's membership in the
+    # tracked association `attribute:`, whose most specific level is :member, and gives each source the `expires_at:` of
+    # the rule at its level, nil for a rule that doesn't expire at a time and for a model-wide or global level.
+    def precedence_order(attribute: nil, member: nil, include_inactive: false)
       self.class.assert_attribute_named!(attribute, where: "#{record.class.name}#precedence_order", instead: Precedence::EVERY_ATTRIBUTE_ORDER) unless attribute.nil?
+      member_key = member.nil? ? PrecedenceRule::ANY_MEMBER : member_rule_key(attribute, member, where: "#{record.class.name}#precedence_order")
       # Not the last forge's resolver, so the ruleset and rules as they are now count
       resolver = PrecedenceRule::Resolver.new(record.class, ruleset: LaForge.ruleset_for(record))
-      DataSource.precedence_order(attribute, resolver: resolver, record: record, include_inactive: include_inactive)
+      order = DataSource.precedence_order(attribute, resolver: resolver, record: record, include_inactive: include_inactive, member_key: member_key)
+      return order if member.nil?
+
+      order.map { |item| item.merge(expires_at: rule_ranking(attribute.to_s, member_key, item[:source].id, item[:level])&.expires_at) }
     end
 
     # Returns `{ attribute_name => { source => precedence } }` for this record's own rules, unsaved ones included and
-    # those marked for destruction or expired left out. A rule for every attribute is keyed by
-    # `PrecedenceRule::ANY_ATTRIBUTE`.
+    # those marked for destruction or expired left out, as are its rules on single members (see
+    # `member_precedence_rules`). A rule for every attribute is keyed by `PrecedenceRule::ANY_ATTRIBUTE`.
     def source_precedences
-      record.precedence_rules.reject { |rule| rule.marked_for_destruction? || rule.expired? }.group_by(&:attribute_name).transform_values { |rules| rules.to_h { |rule| [rule.source, rule.precedence] } }
+      record.precedence_rules.reject { |rule| !rule.counts? || rule.member_key != PrecedenceRule::ANY_MEMBER }.group_by(&:attribute_name).transform_values { |rules| rules.to_h { |rule| [rule.source, rule.precedence] } }
+    end
+
+    # Returns this record's rules on single members of its tracked associations (see `update_precedence_order`), from
+    # its `precedence_rules`, unsaved ones, expired ones and those marked for destruction included
+    def member_precedence_rules
+      record.precedence_rules.reject { |rule| rule.member_key == PrecedenceRule::ANY_MEMBER }
     end
 
     # @api private
     # Sets the record's rule for the attribute and source in memory from the settings, and returns it. A rule the
     # settings create or change is noted as made, and its `recorded_at` set, at `made_at` when given or now (see
     # Expiring#remade). With a nil precedence, marks a saved rule for destruction and returns it, or otherwise drops any
-    # unsaved rule and returns nil.
-    def write_precedence_rule(attribute_name, source, settings, made_at: nil)
+    # unsaved rule and returns nil. `member_key` names the member of a tracked association a rule on one member is for.
+    def write_precedence_rule(attribute_name, source, settings, made_at: nil, member_key: PrecedenceRule::ANY_MEMBER)
       source_id = DataSource.normalize_source_id(source)
-      rule = record.precedence_rules.find { |candidate| candidate.attribute_name == attribute_name.to_s && candidate.source_id == source_id }
+      rules = record.precedence_rules
+      rule = rules.find { |candidate| candidate.attribute_name == attribute_name.to_s && candidate.member_key == member_key && candidate.source_id == source_id }
 
       if settings.precedence.nil?
         return unless rule
 
         if rule.new_record?
-          record.precedence_rules.target.delete(rule)
+          rules.target.delete(rule)
           return
         end
         rule.mark_for_destruction
       else
-        rule ||= record.precedence_rules.build(attribute_name: attribute_name.to_s, source_id: source_id)
+        rule ||= rules.build(attribute_name: attribute_name.to_s, member_key: member_key, source_id: source_id)
         LaForge::ActiveRecord.set_marked_for_destruction(rule, false) # setting a precedence again undoes an unsaved removal
         columns = ['precedence', *Expiring::COLUMNS]
         before = rule.attributes.slice(*columns) # in memory, so setting back an expiry that fired since the save is a change
@@ -179,15 +201,17 @@ module LaForge
     end
 
     # @api private
-    # Returns the rank of `data_entry`'s source for its attribute on the record (see `PrecedenceRule::Resolver#rank`)
-    def rank_of(data_entry)
-      resolver.rank(record, data_entry.attribute_name, data_entry.source_id)
+    # Returns the rank of `data_entry`'s source for its attribute on the record (see `PrecedenceRule::Resolver#rank`),
+    # or for one member of the tracked association it holds the member list of, given as `member_key`
+    def rank_of(data_entry, member_key: PrecedenceRule::ANY_MEMBER)
+      resolver.rank(record, data_entry.attribute_name, data_entry.source_id, member_key: member_key)
     end
 
     # @api private
-    # Whether one source's value for an attribute of the record outranks another's
-    def outranks?(attribute_name, source_id, other_source_id)
-      rank = ->(id) { resolver.rank(record, attribute_name, id) }
+    # Whether one source's value for an attribute of the record outranks another's, or for a tracked association's
+    # member given as `member_key`, one source's member list outranks another's
+    def outranks?(attribute_name, source_id, other_source_id, member_key: PrecedenceRule::ANY_MEMBER)
+      rank = ->(id) { resolver.rank(record, attribute_name, id, member_key: member_key) }
       (rank.(source_id) <=> rank.(other_source_id)) == 1
     end
 
@@ -206,6 +230,52 @@ module LaForge
     end
 
     private
+
+    # Returns the stored key (see `AssociationConfig#rule_key`) of `member`, a saved member of the tracked association
+    # `attribute`, a key hash, or a tombstone's key. Raises naming `where` when `attribute` names no tracked collection,
+    # for `expires_on:` or `expires_when:`, for a member with no key yet, as an unsaved one, for a member record of
+    # another owner, and as
+    # `AssociationConfig#normalize_members` does.
+    def member_rule_key(attribute, member, where:, expires_on: nil, expires_when: nil)
+      config = attribute && associations[attribute.to_s]
+      unless config&.collection?
+        raise ArgumentError, "#{where}: member: names one member of a tracked has_many, so pass attribute: naming one of #{record.class.name}'s, " \
+                             "#{associations.values.select(&:collection?).map { |candidate| ":#{candidate.name}" }.join(', ').presence || 'which it has none of'}. " \
+                             'A has_one is ranked as a whole with attribute: alone'
+      end
+      unless expires_on.nil? && expires_when.nil?
+        raise ArgumentError, "#{where}: membership expires only at a time, so an order for one member takes expires_at: alone. Leave out expires_on: and expires_when:, " \
+                             "and to end it with another rule, subscribe to LaForge::PrecedenceRule::CHANGED and set the same expires_at: on it"
+      end
+      if (member.is_a?(::ActiveRecord::Base) && member.new_record?) || (member.is_a?(Hash) && config.primary_keyed? && !config.tombstone?(member.stringify_keys) && member.stringify_keys[config.klass.primary_key].nil?)
+        raise ArgumentError, "#{where}: the #{config.klass.name} has no #{config.klass.primary_key} yet, so no order can name it. Save it first, " \
+                             "as the forge! that creates it does, then set its order with the saved #{config.klass.name} or its #{config.klass.primary_key}"
+      end
+      if member.is_a?(config.klass) && !owned?(config, member)
+        raise ArgumentError, "#{where}: #{config.klass.name} #{member.id.inspect} is not one of #{record.class.name} #{record.id.inspect}'s #{config.name}, so the order would rank nothing. " \
+                             "Pass one of its #{config.name}, or set the order on the #{record.class.model_name.human.downcase} the #{config.klass.model_name.human.downcase} belongs to"
+      end
+
+      key_hash, = config.normalize_members([member], attributes: false).first
+      stored = config.rule_key(config.key_of(key_hash))
+      return stored if stored.length <= PrecedenceRule::MEMBER_KEY_LENGTH
+
+      raise ArgumentError, "#{where}: the #{config.describe_key(config.key_of(key_hash))} is #{stored.length} characters as JSON, longer than the #{PrecedenceRule::MEMBER_KEY_LENGTH} " \
+                           "a precedence rule stores, so set the order for the whole association with attribute: alone"
+    end
+
+    # Whether `member`, a record of the tracked association `config`'s model, points at the record, by its foreign key
+    # and, for a polymorphic association, its type column, as stored in memory, so it reads no database
+    def owned?(config, member)
+      member[config.owner_foreign_key] == config.owner_key(record) && (config.owner_type_column.nil? || member[config.owner_type_column] == record.class.polymorphic_name)
+    end
+
+    # Returns the record's own rule at `level` that ranks the source for the tracked association `attribute_name`, which
+    # is in no attribute group, or for its member with `member_key`, or nil at a model-wide or global level
+    def rule_ranking(attribute_name, member_key, source_id, level)
+      name, key = { member: [attribute_name, member_key], record_attribute: [attribute_name, PrecedenceRule::ANY_MEMBER], record: [PrecedenceRule::ANY_ATTRIBUTE, PrecedenceRule::ANY_MEMBER] }[level]
+      record.precedence_rules.find { |rule| rule.counts? && rule.attribute_name == name && rule.member_key == key && rule.source_id == source_id } if name
+    end
 
     # Sets the record's rule for `attribute_name` and the source to `precedence`, with the expiry the `expiry` keywords
     # give, and saves it at once on a persisted record. `where` and `instead` are for `assert_can_match!`.

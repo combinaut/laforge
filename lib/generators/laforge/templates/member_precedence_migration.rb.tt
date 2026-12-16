@@ -1,0 +1,21 @@
+# Adds member_key to laforge_precedence_rules, so a record can rank the sources that decide one member of a tracked
+# association (see LaForge::PrecedenceRule). Every existing rule is for no one member, stored as ''. The unique index on
+# the scope and source takes the member key, which is at most 150 characters so the index stays within MySQL's
+# 3072-byte limit, and its binary collation compares keys exactly, as Ruby does.
+#
+# Going down deletes every rule on one member, since without the column they would collide with the rules on the whole
+# association.
+class <%= migration_class_name %> < ActiveRecord::Migration<%= migration_version %>
+  def up
+    add_column :laforge_precedence_rules, :member_key, :string, limit: 150, null: false, default: '', charset: 'utf8mb4', collation: 'utf8mb4_bin'
+    remove_index :laforge_precedence_rules, name: :index_laforge_precedence_rules_on_scope_and_source
+    add_index :laforge_precedence_rules, %i[record_type record_id attribute_name member_key source_id ruleset], unique: true, name: :index_laforge_precedence_rules_on_scope_and_source
+  end
+
+  def down
+    execute "DELETE FROM laforge_precedence_rules WHERE member_key <> ''"
+    remove_index :laforge_precedence_rules, name: :index_laforge_precedence_rules_on_scope_and_source
+    add_index :laforge_precedence_rules, %i[record_type record_id attribute_name source_id ruleset], unique: true, name: :index_laforge_precedence_rules_on_scope_and_source
+    remove_column :laforge_precedence_rules, :member_key
+  end
+end
